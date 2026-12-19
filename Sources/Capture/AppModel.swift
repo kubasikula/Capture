@@ -13,6 +13,7 @@ enum PickMode: Equatable {
     case skinTone
     case normalizeTarget
     case normalizeSource
+    case spot
 }
 
 /// What a plain click-drag on the photo does.
@@ -147,6 +148,20 @@ final class AppModel: ObservableObject {
     /// True after the user clicked into a text field, until they click elsewhere or press Return.
     var userIsTyping = false
     @Published var fullScreenView = false
+    /// Part of the photo visible in the viewer (normalized, top-left origin). Full photo when not zoomed.
+    @Published var visibleRegion = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// Focus tool: 100 % view around the mouse.
+    @Published var focusImage: CGImage?
+    var focusActive = false
+    private var focusWork: DispatchWorkItem?
+    private var focusPoint: CGPoint?
+    /// Spot removal brush size, as a fraction of the photo's long side.
+    @Published var spotRadius: Double = 0.012
+    @Published var selectedSpotID: UUID?
+    /// How the current photo was opened, for the Settings panel.
+    @Published var lastOpenInfo = ""
+    private var openStarted = Date()
+    private var renderedSaveWork: DispatchWorkItem?
     /// Background preview building for the whole folder.
     @Published var buildDone = 0
     @Published var buildTotal = 0
@@ -416,6 +431,8 @@ final class AppModel: ObservableObject {
         fullImage = nil
         loadToken += 1
         let token = loadToken
+        openStarted = Date()
+        focusImage = nil
 
         if let cached = cache[url] {
             isLoading = false
@@ -428,7 +445,8 @@ final class AppModel: ObservableObject {
         // 1. Show the JPEG embedded in the file right away.
         previewQueue.async { [weak self] in
             guard let self = self, self.isCurrentLoad(token) else { return }
-            let preview = ImageLoader.embeddedPreview(for: url)
+            // The last edited view of this photo if there is one, else the camera's JPEG.
+            let preview = RenderedCache.load(url) ?? ImageLoader.embeddedPreview(for: url)
             DispatchQueue.main.async {
                 guard token == self.loadToken, self.isLoading, let preview = preview else { return }
                 self.afterImage = preview
@@ -473,6 +491,9 @@ final class AppModel: ObservableObject {
     }
 
     private func apply(_ image: LoadedImage, shotInfo info: ShotInfo) {
+        let secs = Date().timeIntervalSince(openStarted)
+        lastOpenInfo = String(format: "%@ in %.1f s (%@)", image.fromCache ? "Opened from saved preview" : "Decoded RAW",
+                              secs, image.engine)
         loaded = image
         engineName = image.engine
         pixelSize = image.pixelSize
@@ -705,9 +726,100 @@ final class AppModel: ObservableObject {
                 self.afterImage = after
                 self.beforeImage = before
                 self.histogram = hist
+                if let clean = clean, let url = self.selected { self.saveRendered(clean, for: url) }
                 self.afterPixels = pixels.map { (data: $0.0, width: $0.1, height: $0.2, bytesPerRow: $0.3) }
             }
         }
+    }
+
+    /// Keeps the latest edited view on disk so the photo appears instantly next time.
+    private func saveRendered(_ image: CGImage, for url: URL) {
+        renderedSaveWork?.cancel()
+        let work = DispatchWorkItem { RenderedCache.save(image, for: url) }
+        renderedSaveWork = work
+        DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    // MARK: - Focus (100 % loupe)
+
+    func setFocusPoint(_ p: CGPoint?) {
+        guard focusActive, let p = p, p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else { return }
+        focusPoint = p
+        focusWork?.cancel()
+        let work = DispatchWorkItem { [weak self] in self?.renderFocus() }
+        focusWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+    }
+
+    func refreshFocus() { if focusActive { renderFocus() } }
+
+    static let focusSize = CGSize(width: 290, height: 190)
+
+    private func renderFocus() {
+        guard let loaded = loaded, let p = focusPoint else { return }
+        let s = settings
+        let backing = NSScreen.main?.backingScaleFactor ?? 1
+        let px = CGSize(width: Self.focusSize.width * backing, height: Self.focusSize.height * backing)
+        let cachedFull = fullImage?.url == loaded.url ? fullImage?.image : nil
+        detailQueue.async { [weak self] in
+            guard let self = self else { return }
+            var full = cachedFull
+            if full == nil {
+                DispatchQueue.main.async { self.isLoadingDetail = true }
+                full = try? loaded.makeFull()
+                DispatchQueue.main.async {
+                    self.isLoadingDetail = false
+                    if let f = full { self.fullImage = (loaded.url, f) }
+                }
+            }
+            guard let fullImage = full else { return }
+            let edited = Pipeline.apply(s, to: fullImage, context: loaded.context)
+            let e = edited.extent
+            let cx = e.minX + p.x * e.width, cy = e.minY + (1 - p.y) * e.height
+            var rect = CGRect(x: cx - px.width / 2, y: cy - px.height / 2, width: px.width, height: px.height).integral
+            rect.origin.x = min(max(rect.minX, e.minX), e.maxX - rect.width)
+            rect.origin.y = min(max(rect.minY, e.minY), e.maxY - rect.height)
+            let cg = Renderer.shared.renderForDisplay(edited.cropped(to: rect.intersection(e)))
+            DispatchQueue.main.async {
+                if self.loaded?.url == loaded.url { self.focusImage = cg }
+            }
+        }
+    }
+
+    // MARK: - Spot removal
+
+    /// Converts a point on the displayed (cropped) photo to the uncropped photo.
+    func uncropped(_ p: CGPoint) -> CGPoint {
+        let c = cropMode ? NormalizedRect.full : settings.crop
+        return CGPoint(x: c.x + Double(p.x) * c.width, y: c.y + Double(p.y) * c.height)
+    }
+
+    /// Size of the rotated, uncropped photo in pixels of the preview.
+    var uncroppedSize: CGSize {
+        guard let loaded = loaded else { return CGSize(width: 3, height: 2) }
+        let e = loaded.proxy.extent
+        return ((settings.rotationSteps % 2) != 0) ? CGSize(width: e.height, height: e.width) : e.size
+    }
+
+    /// Adds a spot at a point of the uncropped photo and picks a nearby source automatically.
+    func addSpot(at u: CGPoint) {
+        let size = uncroppedSize
+        let long = max(size.width, size.height)
+        let r = spotRadius
+        let dx = r * 2.4 * Double(long / max(1, size.width))
+        let dy = r * 2.4 * Double(long / max(1, size.height))
+        let candidates = [CGPoint(x: u.x + dx, y: u.y), CGPoint(x: u.x - dx, y: u.y),
+                          CGPoint(x: u.x, y: u.y + dy), CGPoint(x: u.x, y: u.y - dy)]
+        let src = candidates.first { $0.x > dx / 2 && $0.x < 1 - dx / 2 && $0.y > dy / 2 && $0.y < 1 - dy / 2 } ?? candidates[0]
+        let spot = Spot(x: Double(u.x), y: Double(u.y), sourceX: Double(src.x), sourceY: Double(src.y), radius: r)
+        settings.spots.append(spot)
+        selectedSpotID = spot.id
+    }
+
+    func deleteSpot(_ id: UUID?) {
+        guard let id = id else { return }
+        settings.spots.removeAll { $0.id == id }
+        if selectedSpotID == id { selectedSpotID = settings.spots.last?.id }
     }
 
     // MARK: - Zoom
@@ -819,6 +931,7 @@ final class AppModel: ObservableObject {
 
     /// Updates the RGB readout for a normalized point (top-left origin) on the displayed image.
     func hoverAt(_ p: CGPoint?) {
+        setFocusPoint(p)
         guard let p = p, let px = afterPixels, p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else {
             if hover.rgb != nil { hover.rgb = nil }
             return
@@ -843,7 +956,7 @@ final class AppModel: ObservableObject {
         renderQueue.async { [weak self] in
             let renderer = Renderer.shared
             switch mode {
-            case .none:
+            case .none, .spot:
                 return
             case .whiteBalance:
                 // Sample before white balance, then solve for the neutral setting.

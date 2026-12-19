@@ -1,5 +1,5 @@
 import SwiftUI
-import UniformTypeIdentifiers
+import AppKit
 
 enum AdjustPage: String { case color, exposure, details }
 
@@ -8,6 +8,23 @@ struct AdjustmentsPanel: View {
     @EnvironmentObject var model: AppModel
     @State private var curveChannel: CurveChannel = .rgb
     @ObservedObject private var order = SectionOrder.shared
+    @State private var sectionFrames: [String: CGRect] = [:]
+    @State private var draggingID: String?
+    @State private var dragOffset: CGFloat = 0
+
+    /// Drops a dragged section where its middle ended up.
+    private func finishDrag(_ id: String, _ dy: CGFloat) {
+        defer { draggingID = nil; dragOffset = 0 }
+        guard let frame = sectionFrames[id] else { return }
+        let mid = frame.midY + dy
+        let ids = order.ids(for: page)
+        let others = ids.filter { $0 != id }.compactMap { o in sectionFrames[o].map { (o, $0) } }
+        guard !others.isEmpty else { return }
+        // Target: the section whose area contains the new middle, else the nearest one.
+        let target = others.first { $0.1.minY <= mid && mid <= $0.1.maxY }
+            ?? others.min { abs($0.1.midY - mid) < abs($1.1.midY - mid) }!
+        order.move(id, onto: target.0, in: page)
+    }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -25,8 +42,17 @@ struct AdjustmentsPanel: View {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(order.ids(for: page), id: \.self) { id in
                         section(id)
-                            .environment(\.panelReorder, PanelReorder(id: id, page: page, order: order))
-                            .onDrop(of: [UTType.plainText], delegate: SectionDropDelegate(target: id, page: page, order: order))
+                            .environment(\.panelReorder, PanelReorder(
+                                id: id, page: page, order: order,
+                                changed: { dy in draggingID = id; dragOffset = dy },
+                                ended: { dy in finishDrag(id, dy) }))
+                            .background(GeometryReader { g in
+                                Color.clear.preference(key: SectionFramesKey.self,
+                                                       value: [id: g.frame(in: .named("sections"))])
+                            })
+                            .offset(y: draggingID == id ? dragOffset : 0)
+                            .zIndex(draggingID == id ? 1 : 0)
+                            .shadow(color: .black.opacity(draggingID == id ? 0.5 : 0), radius: 8)
                     }
                     infoBlock
                     HStack {
@@ -41,6 +67,8 @@ struct AdjustmentsPanel: View {
                     .padding(.top, 4)
                 }
                 .padding(10)
+                .coordinateSpace(name: "sections")
+                .onPreferenceChange(SectionFramesKey.self) { sectionFrames = $0 }
                 .disabled(!model.hasImage)
             }
         }
@@ -52,7 +80,7 @@ struct AdjustmentsPanel: View {
     static let defaultOrder: [AdjustPage: [String]] = [
         .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
         .exposure: ["exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
-        .details: ["detail", "crop", "settings"],
+        .details: ["navigator", "focus", "sharpening", "noise", "grain", "spots", "moire", "crop", "settings"],
     ]
 
     @ViewBuilder private func section(_ id: String) -> some View {
@@ -70,7 +98,13 @@ struct AdjustmentsPanel: View {
         case "clarity": claritySection
         case "dehaze": dehazeSection
         case "vignette": vignetteSection
-        case "detail": detailSection
+        case "navigator": NavigatorSection()
+        case "focus": FocusSection()
+        case "sharpening": SharpeningSection()
+        case "noise": NoiseReductionSection()
+        case "grain": FilmGrainSection()
+        case "spots": SpotRemovalSection()
+        case "moire": MoireSection()
         case "crop": cropSection
         case "settings": settingsSection
         default: EmptyView()
@@ -161,16 +195,6 @@ struct AdjustmentsPanel: View {
         }
     }
 
-    private var detailSection: some View {
-        PanelSection(title: "Detail", onReset: {
-            model.settings.sharpening = 0
-            model.settings.noiseReduction = 0
-        }) {
-            AdjustSlider(title: "Sharpening", key: \.sharpening, range: 0...100)
-            AdjustSlider(title: "Noise Reduction", key: \.noiseReduction, range: 0...100)
-        }
-    }
-
     private var cropSection: some View {
         PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
             Picker("Aspect", selection: $model.cropAspect) {
@@ -195,6 +219,11 @@ struct AdjustmentsPanel: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
+            if !model.lastOpenInfo.isEmpty {
+                Text(model.lastOpenInfo)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
         }
     }
 
@@ -368,12 +397,17 @@ struct PanelSection<Content: View>: View {
                 Spacer()
                 if let r = reorder {
                     Image(systemName: "line.3.horizontal")
-                        .font(.system(size: 10))
-                        .foregroundColor(Color(white: 0.45))
-                        .frame(width: 18, height: 16)
+                        .font(.system(size: 12, weight: .semibold))
+                        .foregroundColor(Color(white: 0.6))
+                        .frame(width: 26, height: 20)
                         .contentShape(Rectangle())
-                        .onDrag { NSItemProvider(object: ("capture-section:" + r.id) as NSString) }
-                        .help("Drag to move this tool up or down")
+                        .gesture(DragGesture(minimumDistance: 2, coordinateSpace: .global)
+                            .onChanged { r.changed($0.translation.height) }
+                            .onEnded { r.ended($0.translation.height) })
+                        .onHover { inside in
+                            if inside { NSCursor.openHand.push() } else { NSCursor.pop() }
+                        }
+                        .help("Drag up or down to move this tool")
                 }
                 if let accessory = accessory, isOpen { accessory }
                 if let onReset = onReset, isOpen {
@@ -618,6 +652,15 @@ struct PanelReorder {
     let id: String
     let page: AdjustPage
     let order: SectionOrder
+    var changed: (CGFloat) -> Void = { _ in }
+    var ended: (CGFloat) -> Void = { _ in }
+}
+
+struct SectionFramesKey: PreferenceKey {
+    static var defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue()) { $1 }
+    }
 }
 
 private struct PanelReorderKey: EnvironmentKey {
@@ -629,22 +672,4 @@ extension EnvironmentValues {
         get { self[PanelReorderKey.self] }
         set { self[PanelReorderKey.self] = newValue }
     }
-}
-
-struct SectionDropDelegate: DropDelegate {
-    let target: String
-    let page: AdjustPage
-    let order: SectionOrder
-
-    func performDrop(info: DropInfo) -> Bool {
-        guard let item = info.itemProviders(for: [UTType.plainText]).first else { return false }
-        item.loadObject(ofClass: NSString.self) { obj, _ in
-            guard let text = obj as? String, text.hasPrefix("capture-section:") else { return }
-            let id = String(text.dropFirst("capture-section:".count))
-            DispatchQueue.main.async { order.move(id, onto: target, in: page) }
-        }
-        return true
-    }
-
-    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 }

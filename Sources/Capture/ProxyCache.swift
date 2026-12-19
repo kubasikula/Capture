@@ -1,6 +1,7 @@
 import Foundation
 import CoreImage
 import CryptoKit
+import ImageIO
 
 /// Keeps the decoded preview of every photo on disk (like a catalog's previews),
 /// so a photo that was opened or pre-built once opens almost instantly.
@@ -82,10 +83,11 @@ enum ProxyCache {
         // Mark as recently used.
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.pixels.path)
 
-        let ctx = RenderContext(asShotKelvin: meta.kelvin, asShotTint: meta.tint, autoHaze: meta.haze)
+        let ctx = RenderContext(asShotKelvin: meta.kelvin, asShotTint: meta.tint, autoHaze: meta.haze,
+                                fullLongSide: max(meta.pixelWidth, meta.pixelHeight))
         return LoadedImage(url: url, proxy: proxy, engine: meta.engine,
                            pixelSize: CGSize(width: meta.pixelWidth, height: meta.pixelHeight), context: ctx,
-                           makeFull: ImageLoader.fullDecoder(url: url, engine: meta.engine))
+                           makeFull: ImageLoader.fullDecoder(url: url, engine: meta.engine), fromCache: true)
     }
 
     // MARK: - Write
@@ -152,5 +154,35 @@ enum ProxyCache {
             try? FileManager.default.removeItem(at: e.url.deletingPathExtension().appendingPathExtension("json"))
             total -= e.size
         }
+    }
+}
+
+/// The last edited view of each photo as a JPEG, shown instantly when the photo is opened again.
+enum RenderedCache {
+    static let directory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Capture/Rendered", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static func file(for url: URL) -> URL? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let digest = SHA256.hash(data: Data("\(url.path)|\(size)|\(mtime)".utf8))
+        return directory.appendingPathComponent(digest.map { String(format: "%02x", $0) }.joined() + ".jpg")
+    }
+
+    static func load(_ url: URL) -> CGImage? {
+        guard let f = file(for: url), let src = CGImageSourceCreateWithURL(f as CFURL, nil) else { return nil }
+        return CGImageSourceCreateImageAtIndex(src, 0, nil)
+    }
+
+    static func save(_ image: CGImage, for url: URL) {
+        guard let f = file(for: url),
+              let dest = CGImageDestinationCreateWithURL(f as CFURL, "public.jpeg" as CFString, 1, nil) else { return }
+        CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: 0.85] as CFDictionary)
+        CGImageDestinationFinalize(dest)
     }
 }

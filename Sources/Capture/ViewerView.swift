@@ -46,6 +46,8 @@ struct ViewerView: View {
     @State private var panStart: CGPoint?
     @State private var lastClick: Date?
     @State private var pinchStart: CGFloat?
+    @State private var showZoomFlash = false
+    @State private var zoomFlashToken = 0
 
     private var backing: CGFloat { NSScreen.main?.backingScaleFactor ?? 1 }
 
@@ -80,7 +82,10 @@ struct ViewerView: View {
                             })
                         }
                         .frame(width: geo.size.width, height: geo.size.height)
-                        if model.pickMode != .none && !model.cropMode {
+                        if model.pickMode == .spot && !model.cropMode {
+                            SpotOverlay(imageRect: rect)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        } else if model.pickMode != .none && !model.cropMode {
                             PickerOverlay(imageRect: rect)
                                 .frame(width: geo.size.width, height: geo.size.height)
                         } else if model.tool == .zoom && !model.cropMode {
@@ -108,6 +113,7 @@ struct ViewerView: View {
                             SplitHandle(imageRect: rect)
                         }
                         DetailRequester(request: detailRequest(rect: rect, view: geo.size, proxySize: size))
+                        RegionReporter(region: visibleRegion(rect: rect, view: geo.size))
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
                     .clipped()
@@ -116,6 +122,8 @@ struct ViewerView: View {
                     .onChange(of: fit) { model.fitZoom = fitZoom($0) }
                 }
                 .overlay(alignment: .topLeading) { badge }
+                .overlay(alignment: .bottomTrailing) { zoomBadge }
+                .overlay { zoomFlash }
                 .overlay(alignment: .bottom) {
                     if model.cropMode { StraightenBar().padding(.bottom, 14) }
                 }
@@ -284,6 +292,48 @@ struct ViewerView: View {
         }
     }
 
+    private var zoomText: String {
+        model.zoom == nil ? "Fit · \(model.zoomPercent) %" : "\(model.zoomPercent) %"
+    }
+
+    private var zoomBadge: some View {
+        Text(zoomText)
+            .font(.system(size: 11, weight: .semibold).monospacedDigit())
+            .padding(.horizontal, 8).padding(.vertical, 3)
+            .background(Color.black.opacity(0.55), in: Capsule())
+            .foregroundColor(.white)
+            .padding(10)
+            .allowsHitTesting(false)
+    }
+
+    /// Big percentage shown briefly while the zoom changes.
+    private var zoomFlash: some View {
+        Text("\(model.zoomPercent) %")
+            .font(.system(size: 30, weight: .semibold).monospacedDigit())
+            .foregroundColor(.white)
+            .padding(.horizontal, 18).padding(.vertical, 8)
+            .background(Color.black.opacity(0.55), in: RoundedRectangle(cornerRadius: 10))
+            .opacity(showZoomFlash ? 1 : 0)
+            .animation(.easeOut(duration: 0.25), value: showZoomFlash)
+            .allowsHitTesting(false)
+            .onChange(of: model.zoom) { _ in
+                showZoomFlash = true
+                zoomFlashToken += 1
+                let t = zoomFlashToken
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) {
+                    if t == zoomFlashToken { showZoomFlash = false }
+                }
+            }
+    }
+
+    private func visibleRegion(rect: CGRect, view: CGSize) -> CGRect {
+        guard model.zoom != nil else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        let visible = rect.intersection(CGRect(origin: .zero, size: view))
+        guard !visible.isEmpty, rect.width > 0, rect.height > 0 else { return CGRect(x: 0, y: 0, width: 1, height: 1) }
+        return CGRect(x: (visible.minX - rect.minX) / rect.width, y: (visible.minY - rect.minY) / rect.height,
+                      width: visible.width / rect.width, height: visible.height / rect.height)
+    }
+
     private var badge: some View {
         Group {
             if model.compareMode == .before && !model.cropMode {
@@ -387,5 +437,25 @@ struct DetailRequester: View {
             .allowsHitTesting(false)
             .onAppear { model.requestDetail(request) }
             .onChange(of: request) { model.requestDetail($0) }
+    }
+}
+
+struct RegionReporter: View {
+    @EnvironmentObject var model: AppModel
+    let region: CGRect
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onAppear { update(region) }
+            .onChange(of: region) { update($0) }
+    }
+
+    private func update(_ r: CGRect) {
+        if abs(r.minX - model.visibleRegion.minX) > 0.001 || abs(r.minY - model.visibleRegion.minY) > 0.001
+            || abs(r.width - model.visibleRegion.width) > 0.001 || abs(r.height - model.visibleRegion.height) > 0.001 {
+            model.visibleRegion = r
+        }
     }
 }

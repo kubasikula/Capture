@@ -27,6 +27,7 @@ struct LoadedImage {
     let pixelSize: CGSize
     let context: RenderContext
     let makeFull: () throws -> CIImage
+    var fromCache = false
 }
 
 enum ImageLoader {
@@ -94,7 +95,8 @@ enum ImageLoader {
                         let (preview, native, kelvin, tint) = decoded
                         let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
                         let ctx = RenderContext(asShotKelvin: kelvin, asShotTint: tint,
-                                                autoHaze: Renderer.shared.estimateHaze(proxy))
+                                                autoHaze: Renderer.shared.estimateHaze(proxy),
+                                                fullLongSide: Double(max(native.width, native.height)))
                         return LoadedImage(url: url, proxy: proxy, engine: RawEngine.apple.rawValue,
                                            pixelSize: native, context: ctx) {
                             guard let full = decodeWithApple(url: url, maxSide: nil)?.image else {
@@ -108,7 +110,8 @@ enum ImageLoader {
                     do {
                         let (preview, native) = try LibRawDecoder.decode(url: url, preview: true)
                         let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
-                        let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy))
+                        let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy),
+                                                fullLongSide: Double(max(native.width, native.height)))
                         return LoadedImage(url: url, proxy: proxy, engine: RawEngine.libraw.rawValue,
                                            pixelSize: native, context: ctx) {
                             toOrigin(try LibRawDecoder.decode(url: url, preview: false).0)
@@ -126,7 +129,8 @@ enum ImageLoader {
         }
         let full = toOrigin(image)
         let proxy = Renderer.shared.makeProxy(from: full, maxSide: maxSide)
-        let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy))
+        let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy),
+                                fullLongSide: Double(max(full.extent.width, full.extent.height)))
         return LoadedImage(url: url, proxy: proxy, engine: "Image", pixelSize: full.extent.size, context: ctx) { full }
     }
 

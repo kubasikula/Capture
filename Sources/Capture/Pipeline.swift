@@ -6,16 +6,22 @@ struct RenderContext {
     var asShotKelvin: Double = 5500
     var asShotTint: Double = 0
     var autoHaze = RGBColor(r: 0.8, g: 0.8, b: 0.8)
+    /// Long side of the photo at full resolution (0 = same as the image being processed).
+    var fullLongSide: Double = 0
 }
 
 /// Turns an image plus edit settings into the edited image.
 /// Works the same for the small preview proxy and the full-resolution export.
 enum Pipeline {
     static func apply(_ s: EditSettings, to input: CIImage, context ctx: RenderContext) -> CIImage {
+        // Working pixels per full-resolution pixel (below 1 for the preview), so pixel-sized
+        // tools like sharpening and grain look the same on the preview and the export.
+        let long = Double(max(input.extent.width, input.extent.height))
+        let pxScale = ctx.fullLongSide > 0 ? min(1, long / ctx.fullLongSide) : 1
         var img = geometry(s, input)
         img = tone(s, img, ctx)
         img = local(s, img)
-        img = detail(s, img)
+        img = Detail.apply(s, img, pxScale: CGFloat(pxScale))
         return img
     }
 
@@ -43,6 +49,7 @@ enum Pipeline {
 
     static func geometry(_ s: EditSettings, _ input: CIImage) -> CIImage {
         var img = rotatedAndStraightened(s, input)
+        if !s.spots.isEmpty { img = Detail.heal(s.spots, img) }
         if !s.crop.isFull {
             let e = img.extent
             let c = s.crop
@@ -311,23 +318,6 @@ enum Pipeline {
     }
 
     // MARK: - Detail
-
-    static func detail(_ s: EditSettings, _ input: CIImage) -> CIImage {
-        let extent = input.extent
-        var img = input
-        if s.noiseReduction > 0 {
-            img = img.applyingFilter("CINoiseReduction", parameters: [
-                "inputNoiseLevel": 0.005 + s.noiseReduction / 100 * 0.05,
-                kCIInputSharpnessKey: 0.4,
-            ])
-        }
-        if s.sharpening > 0 {
-            img = img.applyingFilter("CISharpenLuminance", parameters: [
-                kCIInputSharpnessKey: s.sharpening / 100 * 1.5,
-            ])
-        }
-        return img.cropped(to: extent)
-    }
 
     // MARK: - Exposure warning
 

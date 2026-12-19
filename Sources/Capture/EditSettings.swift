@@ -319,8 +319,20 @@ struct EditSettings: Codable, Equatable {
     var normalize = NormalizeSettings()
 
     // Detail
-    var sharpening: Double = 0      // 0...100
-    var noiseReduction: Double = 0  // 0...100
+    var sharpening: Double = 0      // Amount, 0...1000
+    var sharpenRadius: Double = 0.8 // pixels, 0.2...2.5
+    var sharpenThreshold: Double = 1 // 0...10
+    var haloSuppression: Double = 0 // 0...100
+    var noiseReduction: Double = 0  // Luminance, 0...100
+    var nrDetails: Double = 50      // 0...100, detail kept by luminance noise reduction
+    var nrColor: Double = 0         // 0...100
+    var nrSinglePixel: Double = 0   // 0...100, hot/dead single pixels
+    var grainType: GrainType = .fine
+    var grainImpact: Double = 0     // 0...100
+    var grainSize: Double = 50      // granularity, 0...100
+    var moireAmount: Double = 0     // 0...100
+    var moirePattern: Double = 8    // 1...30, pattern size
+    var spots: [Spot] = []
 
     // Geometry
     var rotationSteps: Int = 0      // quarter turns clockwise, 0...3
@@ -366,7 +378,19 @@ struct EditSettings: Codable, Equatable {
         blackWhite = v(.blackWhite, BlackWhiteSettings())
         normalize = v(.normalize, NormalizeSettings())
         sharpening = v(.sharpening, 0.0)
+        sharpenRadius = v(.sharpenRadius, 0.8)
+        sharpenThreshold = v(.sharpenThreshold, 1.0)
+        haloSuppression = v(.haloSuppression, 0.0)
         noiseReduction = v(.noiseReduction, 0.0)
+        nrDetails = v(.nrDetails, 50.0)
+        nrColor = v(.nrColor, 0.0)
+        nrSinglePixel = v(.nrSinglePixel, 0.0)
+        grainType = v(.grainType, GrainType.fine)
+        grainImpact = v(.grainImpact, 0.0)
+        grainSize = v(.grainSize, 50.0)
+        moireAmount = v(.moireAmount, 0.0)
+        moirePattern = v(.moirePattern, 8.0)
+        spots = v(.spots, [Spot]())
         rotationSteps = v(.rotationSteps, 0)
         straighten = v(.straighten, 0.0)
         crop = v(.crop, NormalizedRect.full)
@@ -383,6 +407,27 @@ struct EditSettings: Codable, Equatable {
     }
 
     var isDefault: Bool { self == EditSettings() }
+}
+
+enum GrainType: String, Codable, CaseIterable, Identifiable {
+    case fine = "Fine Grain"
+    case soft = "Soft Grain"
+    case silver = "Silver Rich"
+    case cubic = "Cubic Grain"
+    case tabular = "Tabular Grain"
+    case harsh = "Harsh Grain"
+    var id: String { rawValue }
+}
+
+/// A healed spot. Positions are normalized (top-left origin) in the rotated and straightened,
+/// uncropped photo; the radius is a fraction of the photo's long side.
+struct Spot: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var x: Double
+    var y: Double
+    var sourceX: Double
+    var sourceY: Double
+    var radius: Double
 }
 
 /// Saves edit settings in Application Support, keyed by the file's path,
