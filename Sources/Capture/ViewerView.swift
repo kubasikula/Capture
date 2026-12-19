@@ -72,7 +72,8 @@ struct ViewerView: View {
                             .contentShape(Rectangle())
                             .gesture(panGesture(rect: rect, fit: fit, view: geo.size))
                             .simultaneousGesture(pinchGesture(fit: fit))
-                        MouseTrackingView { loc in
+                        MouseTrackingView(cursor: model.tool == .hand && model.zoom != nil && model.pickMode == .none
+                                          && !model.cropMode ? NSCursor.openHand : nil) { loc in
                             model.hoverAt(loc.map {
                                 CGPoint(x: ($0.x - rect.minX) / max(1, rect.width),
                                         y: ($0.y - rect.minY) / max(1, rect.height))
@@ -82,6 +83,14 @@ struct ViewerView: View {
                         if model.pickMode != .none && !model.cropMode {
                             PickerOverlay(imageRect: rect)
                                 .frame(width: geo.size.width, height: geo.size.height)
+                        } else if model.tool == .zoom && !model.cropMode {
+                            PickCatcher(cursor: NSEvent.modifierFlags.contains(.option) ? ZoomCursor.zoomOut : ZoomCursor.zoomIn) { loc, flags in
+                                let p = CGPoint(x: (loc.x - rect.minX) / max(1, rect.width),
+                                                y: (loc.y - rect.minY) / max(1, rect.height))
+                                model.zoomCenter = CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+                                if flags.contains(.option) { model.zoomOut() } else { model.zoomIn() }
+                            }
+                            .frame(width: geo.size.width, height: geo.size.height)
                         } else if model.cropMode {
                             CropOverlay(imageRect: rect, imagePixelSize: size)
                         } else if model.compareMode == .split, model.beforeImage != nil {

@@ -73,6 +73,7 @@ struct CurveSpline {
 enum ToneCube {
     struct Key: Equatable {
         var curves: ToneCurves
+        var baseCurve: BaseCurve
         var levels: Levels
         var whites: Double
         var blacks: Double
@@ -84,11 +85,11 @@ enum ToneCube {
     private static var cachedData: Data?
 
     static func isNeeded(_ s: EditSettings) -> Bool {
-        !s.curves.isDefault || !s.levels.isIdentity || s.whites != 0 || s.blacks != 0
+        !s.curves.isDefault || !s.levels.isIdentity || s.whites != 0 || s.blacks != 0 || s.baseCurve != .standard
     }
 
     static func data(for s: EditSettings) -> Data {
-        let key = Key(curves: s.curves, levels: s.levels, whites: s.whites, blacks: s.blacks)
+        let key = Key(curves: s.curves, baseCurve: s.baseCurve, levels: s.levels, whites: s.whites, blacks: s.blacks)
         lock.lock()
         if let k = cachedKey, k == key, let d = cachedData {
             lock.unlock()
@@ -121,6 +122,7 @@ enum ToneCube {
             if ch.isIdentity { return nil }
             return (0..<size).map { Float(min(1, max(0, ch.apply(Double($0) / Double(size - 1))))) }
         }
+        let baseLUT = lut(baseCurvePoints(key.baseCurve), size: size)
         let lvRGB = levelsLUT(key.levels.rgb)
         let lvR = levelsLUT(key.levels.red)
         let lvG = levelsLUT(key.levels.green)
@@ -152,6 +154,7 @@ enum ToneCube {
                     var g = Float(gi) * step
                     var bl = Float(bi) * step
 
+                    r = look(baseLUT, r); g = look(baseLUT, g); bl = look(baseLUT, bl)
                     r = whitesBlacks(r); g = whitesBlacks(g); bl = whitesBlacks(bl)
                     r = look(lvRGB, r); g = look(lvRGB, g); bl = look(lvRGB, bl)
                     r = look(lvR, r); g = look(lvG, g); bl = look(lvB, bl)
@@ -179,6 +182,18 @@ enum ToneCube {
             }
         }
         return cube.withUnsafeBufferPointer { Data(buffer: $0) }
+    }
+
+    /// Base tone curves, relative to the RAW engine's own rendering.
+    static func baseCurvePoints(_ c: BaseCurve) -> [CurvePoint] {
+        func pts(_ a: [(Double, Double)]) -> [CurvePoint] { a.map { CurvePoint(x: $0.0, y: $0.1) } }
+        switch c {
+        case .standard: return ToneCurves.identity
+        case .linear: return pts([(0, 0), (0.25, 0.3), (0.5, 0.5), (0.75, 0.7), (1, 1)])
+        case .filmStandard: return pts([(0, 0), (0.25, 0.22), (0.5, 0.5), (0.75, 0.78), (1, 1)])
+        case .filmHighContrast: return pts([(0, 0), (0.25, 0.18), (0.5, 0.5), (0.75, 0.82), (1, 1)])
+        case .filmExtraShadow: return pts([(0, 0), (0.15, 0.2), (0.5, 0.53), (0.75, 0.78), (1, 1)])
+        }
     }
 
     static func apply(_ s: EditSettings, to image: CIImage) -> CIImage {

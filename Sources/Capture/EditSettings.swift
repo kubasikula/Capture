@@ -141,6 +141,91 @@ struct RGBColor: Codable, Equatable {
     var b: Double
 }
 
+// MARK: - Color tools
+
+enum BaseCurve: String, CaseIterable, Identifiable, Codable {
+    case standard = "Auto (Standard)"
+    case linear = "Linear Response"
+    case filmStandard = "Film Standard"
+    case filmHighContrast = "Film High Contrast"
+    case filmExtraShadow = "Film Extra Shadow"
+    var id: String { rawValue }
+}
+
+/// Hue (-100...100 = ±30°), saturation and lightness (-100...100) changes.
+struct HSLAdjust: Codable, Equatable {
+    var hue: Double = 0
+    var saturation: Double = 0
+    var lightness: Double = 0
+    var isZero: Bool { hue == 0 && saturation == 0 && lightness == 0 }
+}
+
+/// The eight fixed color ranges of the Basic color editor (index 0 = all colors).
+enum ColorRange: Int, CaseIterable, Identifiable {
+    case all = 0, red, orange, yellow, green, cyan, blue, purple, magenta
+    var id: Int { rawValue }
+    var name: String {
+        ["All Colors", "Red", "Orange", "Yellow", "Green", "Cyan", "Blue", "Purple", "Magenta"][rawValue]
+    }
+    /// Hue center in degrees.
+    var center: Double { [0, 0, 30, 60, 120, 180, 225, 270, 315][rawValue] }
+    var halfWidth: Double { [180, 25, 20, 25, 40, 30, 35, 30, 30][rawValue] }
+}
+
+struct CustomColorRange: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var center: Double          // hue in degrees
+    var halfWidth: Double = 25  // degrees
+    var adjust = HSLAdjust()
+}
+
+struct SkinToneSettings: Codable, Equatable {
+    var center: Double = 25          // hue in degrees
+    var halfWidth: Double = 25
+    var targetSaturation: Double = 0.45
+    var targetLightness: Double = 0.6
+    var adjust = HSLAdjust()
+    var uniformHue: Double = 0       // 0...100
+    var uniformSaturation: Double = 0
+    var uniformLightness: Double = 0
+    var isZero: Bool { adjust.isZero && uniformHue == 0 && uniformSaturation == 0 && uniformLightness == 0 }
+}
+
+struct ColorWheel: Codable, Equatable {
+    var angle: Double = 0       // hue in degrees
+    var amount: Double = 0      // 0...1
+    var lightness: Double = 0   // -100...100
+    var isZero: Bool { amount == 0 && lightness == 0 }
+}
+
+struct ColorBalanceSettings: Codable, Equatable {
+    var master = ColorWheel()
+    var shadow = ColorWheel()
+    var midtone = ColorWheel()
+    var highlight = ColorWheel()
+    var isZero: Bool { master.isZero && shadow.isZero && midtone.isZero && highlight.isZero }
+}
+
+struct BlackWhiteSettings: Codable, Equatable {
+    var enabled = false
+    var red: Double = 0
+    var yellow: Double = 0
+    var green: Double = 0
+    var cyan: Double = 0
+    var blue: Double = 0
+    var magenta: Double = 0
+    var highlightHue: Double = 40
+    var highlightSaturation: Double = 0   // 0...100
+    var shadowHue: Double = 220
+    var shadowSaturation: Double = 0
+}
+
+struct NormalizeSettings: Codable, Equatable {
+    var source: RGBColor?
+    var target: RGBColor?
+    var isActive: Bool { source != nil && target != nil }
+}
+
 /// Every adjustment the user can make. Stored separately from the original file,
 /// which is never modified.
 struct EditSettings: Codable, Equatable {
@@ -177,6 +262,15 @@ struct EditSettings: Codable, Equatable {
     // Vignetting
     var vignette: Double = 0        // -100...100
     var vignetteMethod: VignetteMethod = .ellipticOnCrop
+
+    // Color
+    var baseCurve: BaseCurve = .standard
+    var colorBasic: [HSLAdjust] = Array(repeating: HSLAdjust(), count: ColorRange.allCases.count)
+    var colorAdvanced: [CustomColorRange] = []
+    var skinTone = SkinToneSettings()
+    var colorBalance = ColorBalanceSettings()
+    var blackWhite = BlackWhiteSettings()
+    var normalize = NormalizeSettings()
 
     // Detail
     var sharpening: Double = 0      // 0...100
@@ -215,6 +309,16 @@ struct EditSettings: Codable, Equatable {
         hazeColor = (try? c.decodeIfPresent(RGBColor.self, forKey: .hazeColor)) ?? nil
         vignette = v(.vignette, 0.0)
         vignetteMethod = v(.vignetteMethod, VignetteMethod.ellipticOnCrop)
+        baseCurve = v(.baseCurve, BaseCurve.standard)
+        colorBasic = v(.colorBasic, Array(repeating: HSLAdjust(), count: ColorRange.allCases.count))
+        if colorBasic.count != ColorRange.allCases.count {
+            colorBasic = Array(repeating: HSLAdjust(), count: ColorRange.allCases.count)
+        }
+        colorAdvanced = v(.colorAdvanced, [CustomColorRange]())
+        skinTone = v(.skinTone, SkinToneSettings())
+        colorBalance = v(.colorBalance, ColorBalanceSettings())
+        blackWhite = v(.blackWhite, BlackWhiteSettings())
+        normalize = v(.normalize, NormalizeSettings())
         sharpening = v(.sharpening, 0.0)
         noiseReduction = v(.noiseReduction, 0.0)
         rotationSteps = v(.rotationSteps, 0)

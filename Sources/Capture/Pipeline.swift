@@ -78,6 +78,19 @@ enum Pipeline {
         ])
     }
 
+    /// Per-channel gains that turn the picked source color into the target color.
+    static func normalize(_ img: CIImage, _ n: NormalizeSettings) -> CIImage {
+        guard let src = n.source, let dst = n.target else { return img }
+        func gain(_ a: Double, _ b: Double) -> CGFloat { CGFloat(min(8, max(0.125, b / max(0.0005, a)))) }
+        return img.applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: gain(src.r, dst.r), y: 0, z: 0, w: 0),
+            "inputGVector": CIVector(x: 0, y: gain(src.g, dst.g), z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: gain(src.b, dst.b), w: 0),
+            "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            "inputBiasVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+        ])
+    }
+
     // MARK: - Tone and color
 
     static func tone(_ s: EditSettings, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
@@ -89,6 +102,7 @@ enum Pipeline {
         }
 
         img = whiteBalance(img, kelvin: s.wbKelvin, tint: s.wbTint, ctx)
+        img = normalize(img, s.normalize)
 
         if s.dehaze != 0 {
             img = dehaze(img, amount: s.dehaze / 100, haze: s.hazeColor ?? ctx.autoHaze)
@@ -104,7 +118,8 @@ enum Pipeline {
         }
 
         // Contrast, brightness, levels and curves feel natural in gamma-encoded space.
-        let needsPerceptual = s.contrast != 0 || s.brightness != 0 || s.highlights > 0 || ToneCube.isNeeded(s)
+        let needsPerceptual = s.contrast != 0 || s.brightness != 0 || s.highlights > 0
+            || ToneCube.isNeeded(s) || ColorCube.isNeeded(s)
         if needsPerceptual {
             img = img.applyingFilter("CILinearToSRGBToneCurve")
 
@@ -130,6 +145,11 @@ enum Pipeline {
             if ToneCube.isNeeded(s) {
                 // Whites, Blacks, Levels and the RGB / Luma / R / G / B curves in one lookup.
                 img = ToneCube.apply(s, to: img)
+            }
+
+            if ColorCube.isNeeded(s) {
+                // Color editor, skin tone, color balance and black & white.
+                img = ColorCube.apply(s, to: img)
             }
 
             img = img.applyingFilter("CISRGBToneCurveToLinear")

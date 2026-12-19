@@ -18,6 +18,8 @@ struct AdjustmentsPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
+                  Group {
+                    BaseCharacteristicsSection()
                     whiteBalance
                     PanelSection(title: "Exposure", onReset: {
                         model.settings.exposure = 0
@@ -47,6 +49,12 @@ struct AdjustmentsPanel: View {
                         LevelsEditor()
                     }
                     curveSection
+                    ColorEditorSection()
+                    ColorBalanceSection()
+                    BlackWhiteSection()
+                    NormalizeSection()
+                  }
+                  Group {
                     PanelSection(title: "Clarity", onReset: {
                         model.settings.clarity = 0
                         model.settings.structure = 0
@@ -114,6 +122,7 @@ struct AdjustmentsPanel: View {
                             .foregroundColor(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
+                  }
                     infoBlock
                     HStack {
                         Button("Copy") { model.copySettings() }

@@ -123,20 +123,24 @@ struct StarRatingView: View {
 
 /// Reports the mouse position (top-left origin) without taking clicks away from the views below.
 struct MouseTrackingView: NSViewRepresentable {
+    var cursor: NSCursor? = nil
     let onMove: (CGPoint?) -> Void
 
     func makeNSView(context: Context) -> TrackingNSView {
         let v = TrackingNSView()
         v.onMove = onMove
+        v.cursor = cursor
         return v
     }
 
     func updateNSView(_ nsView: TrackingNSView, context: Context) {
         nsView.onMove = onMove
+        nsView.cursor = cursor
     }
 
     final class TrackingNSView: NSView {
         var onMove: ((CGPoint?) -> Void)?
+        var cursor: NSCursor?
         private var area: NSTrackingArea?
 
         override var isFlipped: Bool { true }
@@ -152,6 +156,7 @@ struct MouseTrackingView: NSViewRepresentable {
         }
 
         override func mouseMoved(with event: NSEvent) {
+            cursor?.set()
             onMove?(convert(event.locationInWindow, from: nil))
         }
 
@@ -203,29 +208,65 @@ enum EyedropperCursor {
     }()
 }
 
+enum ZoomCursor {
+    static let zoomIn = make("plus.magnifyingglass")
+    static let zoomOut = make("minus.magnifyingglass")
+
+    private static func make(_ name: String) -> NSCursor {
+        let size = NSSize(width: 24, height: 24)
+        guard let symbol = NSImage(systemSymbolName: name, accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 16, weight: .medium)) else {
+            return NSCursor.crosshair
+        }
+        func tinted(_ color: NSColor) -> NSImage {
+            let img = NSImage(size: symbol.size)
+            img.lockFocus()
+            symbol.draw(in: NSRect(origin: .zero, size: symbol.size))
+            color.set()
+            NSRect(origin: .zero, size: symbol.size).fill(using: .sourceAtop)
+            img.unlockFocus()
+            return img
+        }
+        let image = NSImage(size: size)
+        image.lockFocus()
+        let o = NSPoint(x: (size.width - symbol.size.width) / 2, y: (size.height - symbol.size.height) / 2)
+        let dark = tinted(.black)
+        for dx in [-1.0, 1.0] { for dy in [-1.0, 1.0] {
+            dark.draw(at: NSPoint(x: o.x + dx, y: o.y + dy), from: .zero, operation: .sourceOver, fraction: 0.9)
+        } }
+        tinted(.white).draw(at: o, from: .zero, operation: .sourceOver, fraction: 1)
+        image.unlockFocus()
+        return NSCursor(image: image, hotSpot: NSPoint(x: size.width * 0.42, y: size.height * 0.42))
+    }
+}
+
 /// AppKit view that shows the eyedropper cursor and reports one click.
 struct PickCatcher: NSViewRepresentable {
-    let onClick: (CGPoint) -> Void
+    var cursor: NSCursor = EyedropperCursor.cursor
+    let onClick: (CGPoint, NSEvent.ModifierFlags) -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let v = CatcherView()
         v.onClick = onClick
+        v.cursor = cursor
         return v
     }
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.onClick = onClick
+        nsView.cursor = cursor
         nsView.window?.invalidateCursorRects(for: nsView)
     }
 
     final class CatcherView: NSView {
-        var onClick: ((CGPoint) -> Void)?
+        var onClick: ((CGPoint, NSEvent.ModifierFlags) -> Void)?
+        var cursor: NSCursor = EyedropperCursor.cursor
         private var area: NSTrackingArea?
 
         override var isFlipped: Bool { true }
 
         override func resetCursorRects() {
-            addCursorRect(bounds, cursor: EyedropperCursor.cursor)
+            addCursorRect(bounds, cursor: cursor)
         }
 
         override func updateTrackingAreas() {
@@ -238,12 +279,12 @@ struct PickCatcher: NSViewRepresentable {
             area = a
         }
 
-        override func cursorUpdate(with event: NSEvent) { EyedropperCursor.cursor.set() }
-        override func mouseMoved(with event: NSEvent) { EyedropperCursor.cursor.set() }
+        override func cursorUpdate(with event: NSEvent) { cursor.set() }
+        override func mouseMoved(with event: NSEvent) { cursor.set() }
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            onClick?(convert(event.locationInWindow, from: nil))
+            onClick?(convert(event.locationInWindow, from: nil), event.modifierFlags)
         }
     }
 }
@@ -255,7 +296,7 @@ struct PickerOverlay: View {
 
     var body: some View {
         ZStack(alignment: .top) {
-            PickCatcher { loc in
+            PickCatcher { loc, _ in
                 let p = CGPoint(x: (loc.x - imageRect.minX) / max(1, imageRect.width),
                                 y: (loc.y - imageRect.minY) / max(1, imageRect.height))
                 guard p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else { return }
@@ -280,6 +321,11 @@ struct PickerOverlay: View {
         case .whiteBalance: return "Click something that should be neutral gray"
         case .levelsBlack: return "Click the point that should be black"
         case .levelsWhite: return "Click the point that should be white"
+        case .colorBasic: return "Click a color to select its range"
+        case .colorAdvanced: return "Click a color to add a custom range"
+        case .skinTone: return "Click a typical skin tone"
+        case .normalizeTarget: return "Click the reference color (on the photo to match)"
+        case .normalizeSource: return "Click the area to normalize"
         case .none: return ""
         }
     }

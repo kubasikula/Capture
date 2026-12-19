@@ -3,6 +3,19 @@ import SwiftUI
 struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
+    private var toolSelection: Binding<Int> {
+        Binding(
+            get: { model.pickMode == .whiteBalance ? 2 : (model.tool == .zoom ? 1 : 0) },
+            set: { v in
+                switch v {
+                case 2: model.pickMode = .whiteBalance
+                case 1: model.pickMode = .none; model.tool = .zoom
+                default: model.pickMode = .none; model.tool = .hand
+                }
+            }
+        )
+    }
+
     var body: some View {
         HStack(spacing: 0) {
             LeftPanel()
@@ -36,6 +49,15 @@ struct ContentView: View {
                 .help("Compare with the unedited photo (⌘Y)")
                 ZoomControls()
                     .padding(.leading, 12)
+                Picker("Tool", selection: toolSelection) {
+                    Image(systemName: "hand.raised").help("Hand: drag to move a zoomed photo (H)").tag(0)
+                    Image(systemName: "plus.magnifyingglass").help("Zoom: click to zoom in, ⌥-click to zoom out (Z)").tag(1)
+                    Image(systemName: "eyedropper").help("White balance picker (W)").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 110)
+                .padding(.leading, 12)
+                .disabled(!model.hasImage)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { model.rotate(clockwise: false) } label: {

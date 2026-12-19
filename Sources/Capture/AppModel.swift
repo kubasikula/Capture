@@ -8,6 +8,16 @@ enum PickMode: Equatable {
     case whiteBalance
     case levelsBlack
     case levelsWhite
+    case colorBasic
+    case colorAdvanced
+    case skinTone
+    case normalizeTarget
+    case normalizeSource
+}
+
+/// What a plain click-drag on the photo does.
+enum CursorTool: String {
+    case hand, zoom
 }
 
 /// Pixel values under the mouse pointer. Kept apart from AppModel so that
@@ -64,6 +74,11 @@ final class AppModel: ObservableObject {
         didSet { applyCropAspect() }
     }
     @Published var pickMode: PickMode = .none
+    @Published var tool: CursorTool = .hand
+    @Published var selectedColorRange: ColorRange = .red
+    @Published var selectedAdvancedID: UUID?
+    /// Color picked as the Normalize target; kept across photos so it can be applied to others.
+    @Published var normalizeTarget: RGBColor?
     @Published var levelsTarget: LevelsTarget = .rgb
     @Published var exposureWarning = false { didSet { scheduleRender() } }
     let hover = HoverModel()
@@ -143,13 +158,24 @@ final class AppModel: ObservableObject {
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self else { return event }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard mods.isEmpty, let chars = event.charactersIgnoringModifiers, chars.count == 1,
-                  let n = Int(chars), (0...5).contains(n) else { return event }
+            guard mods.isEmpty, let chars = event.charactersIgnoringModifiers?.lowercased(), chars.count == 1
+            else { return event }
             if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
                self.userIsTyping { return event }
-            guard self.selected != nil else { return event }
+            switch chars {
+            case "w":
+                self.pickMode = self.pickMode == .whiteBalance ? .none : .whiteBalance
+            case "z":
+                self.pickMode = .none
+                self.tool = .zoom
+            case "h":
+                self.pickMode = .none
+                self.tool = .hand
+            default:
+                guard let n = Int(chars), (0...5).contains(n), self.selected != nil else { return event }
+                self.setRating(n)
+            }
             NSApp.keyWindow?.makeFirstResponder(nil)
-            self.setRating(n)
             return nil
         }
         if let path = UserDefaults.standard.string(forKey: "lastFolder") {
@@ -692,6 +718,59 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     self?.settings.wbKelvin = (wb.kelvin).rounded()
                     self?.settings.wbTint = (wb.tint * 10).rounded() / 10
+                }
+            case .colorBasic, .colorAdvanced, .skinTone:
+                var base = s
+                base.colorBasic = Array(repeating: HSLAdjust(), count: ColorRange.allCases.count)
+                base.colorAdvanced = []
+                base.skinTone = SkinToneSettings()
+                base.colorBalance = ColorBalanceSettings()
+                base.blackWhite.enabled = false
+                let img = Pipeline.apply(base, to: proxy, context: ctx)
+                guard let c = renderer.sample(img, at: p, linear: false) else { return }
+                let hsl = HSL.fromRGB(min(1, max(0, c.r)), min(1, max(0, c.g)), min(1, max(0, c.b)))
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    switch mode {
+                    case .colorBasic:
+                        if hsl.s < 0.06 {
+                            self.selectedColorRange = .all
+                        } else {
+                            self.selectedColorRange = ColorRange.allCases.dropFirst().min {
+                                abs(HSL.hueDistance(hsl.h, $0.center)) < abs(HSL.hueDistance(hsl.h, $1.center))
+                            } ?? .red
+                        }
+                    case .colorAdvanced:
+                        let range = CustomColorRange(center: hsl.h)
+                        self.settings.colorAdvanced.append(range)
+                        self.selectedAdvancedID = range.id
+                        self.pickMode = .none
+                    default:
+                        self.settings.skinTone.center = hsl.h
+                        self.settings.skinTone.targetSaturation = hsl.s
+                        self.settings.skinTone.targetLightness = hsl.l
+                        self.pickMode = .none
+                    }
+                }
+            case .normalizeTarget, .normalizeSource:
+                // Sample after exposure and white balance, before Normalize itself.
+                var raw = Pipeline.geometry(s, proxy)
+                if s.exposure != 0 {
+                    raw = raw.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: s.exposure])
+                }
+                raw = Pipeline.whiteBalance(raw, kelvin: s.wbKelvin, tint: s.wbTint, ctx)
+                guard let c = renderer.sample(raw, at: p, radius: 5) else { return }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    self.pickMode = .none
+                    if mode == .normalizeTarget {
+                        self.normalizeTarget = c
+                    } else {
+                        // Without a picked target, make the area neutral gray of the same brightness.
+                        let gray = (c.r + c.g + c.b) / 3
+                        self.settings.normalize = NormalizeSettings(
+                            source: c, target: self.normalizeTarget ?? RGBColor(r: gray, g: gray, b: gray))
+                    }
                 }
             case .levelsBlack, .levelsWhite:
                 // Sample the photo without the current levels, in display (gamma) values.
