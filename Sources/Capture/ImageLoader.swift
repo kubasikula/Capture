@@ -37,6 +37,7 @@ enum ImageLoader {
     static let bitmapExtensions: Set<String> = ["jpg", "jpeg", "tif", "tiff", "png", "heic", "heif"]
 
     static let proxyMaxSide: CGFloat = 2400
+    private static let cacheQueue = DispatchQueue(label: "capture.proxycache", qos: .utility)
 
     static func isSupported(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -48,7 +49,39 @@ enum ImageLoader {
     }
 
     /// Decodes a photo at preview size. Tries the preferred RAW engine first and falls back to the other.
-    static func load(url: URL, preferred: RawEngine) throws -> LoadedImage {
+    static func load(url: URL, preferred: RawEngine, storeNow: Bool = false) throws -> LoadedImage {
+        if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+        let image = try decode(url: url, preferred: preferred)
+        if storeNow {
+            ProxyCache.store(image, preferred: preferred)
+        } else {
+            cacheQueue.async { ProxyCache.store(image, preferred: preferred) }
+        }
+        return image
+    }
+
+    /// Full-resolution decoder for export and 100 % zoom, by engine name.
+    static func fullDecoder(url: URL, engine: String) -> () throws -> CIImage {
+        if engine == RawEngine.apple.rawValue {
+            return {
+                guard let full = decodeWithApple(url: url, maxSide: nil)?.image else {
+                    throw LoadError.unreadable("Apple RAW could not decode this file.")
+                }
+                return toOrigin(full)
+            }
+        }
+        if engine == RawEngine.libraw.rawValue {
+            return { toOrigin(try LibRawDecoder.decode(url: url, preview: false).0) }
+        }
+        return {
+            guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+                throw LoadError.unreadable("The file could not be read.")
+            }
+            return toOrigin(image)
+        }
+    }
+
+    private static func decode(url: URL, preferred: RawEngine) throws -> LoadedImage {
         let maxSide = proxyMaxSide
         var errors: [String] = []
 

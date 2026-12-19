@@ -12,6 +12,17 @@ struct ViewerHeader: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
             Spacer()
+            if model.buildTotal > 0 && model.buildDone < model.buildTotal {
+                HStack(spacing: 6) {
+                    ProgressView(value: Double(model.buildDone), total: Double(model.buildTotal))
+                        .progressViewStyle(.linear)
+                        .frame(width: 70)
+                    Text("Building previews \(model.buildDone)/\(model.buildTotal)")
+                        .font(.system(size: 10))
+                        .foregroundColor(.secondary)
+                }
+                .help("Capture prepares every photo of the folder in the background, so they open quickly.")
+            }
             RGBReadout(hover: model.hover)
         }
         .padding(.horizontal, 12)
@@ -322,7 +333,7 @@ struct PickerOverlay: View {
         case .levelsBlack: return "Click the point that should be black"
         case .levelsWhite: return "Click the point that should be white"
         case .colorBasic: return "Click a color to select its range"
-        case .colorAdvanced: return "Click a color to add a custom range"
+        case .colorAdvanced: return "Click colors to add ranges · Esc to stop"
         case .skinTone: return "Click a typical skin tone"
         case .normalizeTarget: return "Click the reference color (on the photo to match)"
         case .normalizeSource: return "Click the area to normalize"

@@ -1,19 +1,21 @@
 import SwiftUI
 
 enum LeftTab: String, CaseIterable, Identifiable {
-    case library, adjust
+    case library, color, exposure, details
     var id: String { rawValue }
 }
 
 /// Left side: a tab bar switching between the library and the adjustment tools.
 struct LeftPanel: View {
-    @AppStorage("leftTab") private var tab: LeftTab = .adjust
+    @AppStorage("leftToolTab") private var tab: LeftTab = .exposure
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
-                tabButton(.library, icon: "folder", help: "Library: albums, folders and filters")
-                tabButton(.adjust, icon: "slider.horizontal.3", help: "Adjustments")
+                tabButton(.library, icon: "folder", filled: "folder.fill", help: "Library: albums, folders and filters")
+                tabButton(.color, icon: "paintpalette", filled: "paintpalette.fill", help: "Color: white balance, color editor, color balance, black & white")
+                tabButton(.exposure, icon: "sun.max", filled: "sun.max.fill", help: "Exposure: exposure, levels, curve, clarity, dehaze, vignetting")
+                tabButton(.details, icon: "magnifyingglass", filled: "magnifyingglass", help: "Details: sharpening, noise, crop")
                 Spacer()
             }
             .padding(.horizontal, 8)
@@ -22,14 +24,16 @@ struct LeftPanel: View {
             Divider()
             switch tab {
             case .library: LibraryPanel()
-            case .adjust: AdjustmentsPanel()
+            case .color: AdjustmentsPanel(page: .color)
+            case .exposure: AdjustmentsPanel(page: .exposure)
+            case .details: AdjustmentsPanel(page: .details)
             }
         }
     }
 
-    private func tabButton(_ t: LeftTab, icon: String, help: String) -> some View {
+    private func tabButton(_ t: LeftTab, icon: String, filled: String, help: String) -> some View {
         Button { tab = t } label: {
-            Image(systemName: tab == t ? icon + ".fill" : icon)
+            Image(systemName: tab == t ? filled : icon)
                 .font(.system(size: 14))
                 .foregroundColor(tab == t ? .accentColor : .secondary)
                 .frame(width: 34, height: 26)

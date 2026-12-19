@@ -1,6 +1,9 @@
 import SwiftUI
 
+enum AdjustPage { case color, exposure, details }
+
 struct AdjustmentsPanel: View {
+    let page: AdjustPage
     @EnvironmentObject var model: AppModel
     @State private var curveChannel: CurveChannel = .rgb
 
@@ -18,9 +21,45 @@ struct AdjustmentsPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                  Group {
-                    BaseCharacteristicsSection()
-                    whiteBalance
+                    switch page {
+                    case .color: colorPage
+                    case .exposure: exposurePage
+                    case .details: detailsPage
+                    }
+                    infoBlock
+                    HStack {
+                        Button("Copy") { model.copySettings() }
+                            .help("Copy adjustments (⇧⌘C)")
+                        Button("Paste") { model.pasteSettings() }
+                            .disabled(!model.canPaste)
+                            .help("Paste adjustments onto this photo (⇧⌘V)")
+                        Spacer()
+                        Button("Reset All") { model.resetAll() }
+                    }
+                    .padding(.top, 4)
+                }
+                .padding(10)
+                .disabled(!model.hasImage)
+            }
+        }
+        .background(Color(white: 0.14))
+    }
+
+    // MARK: - Pages
+
+    private var colorPage: some View {
+        Group {
+            BaseCharacteristicsSection()
+            whiteBalance
+            ColorEditorSection()
+            ColorBalanceSection()
+            BlackWhiteSection()
+            NormalizeSection()
+        }
+    }
+
+    private var exposurePage: some View {
+        Group {
                     PanelSection(title: "Exposure", onReset: {
                         model.settings.exposure = 0
                         model.settings.contrast = 0
@@ -49,12 +88,6 @@ struct AdjustmentsPanel: View {
                         LevelsEditor()
                     }
                     curveSection
-                    ColorEditorSection()
-                    ColorBalanceSection()
-                    BlackWhiteSection()
-                    NormalizeSection()
-                  }
-                  Group {
                     PanelSection(title: "Clarity", onReset: {
                         model.settings.clarity = 0
                         model.settings.structure = 0
@@ -94,52 +127,12 @@ struct AdjustmentsPanel: View {
                             ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
                         }
                     }
-                    PanelSection(title: "Detail", onReset: {
-                        model.settings.sharpening = 0
-                        model.settings.noiseReduction = 0
-                    }) {
-                        AdjustSlider(title: "Sharpening", key: \.sharpening, range: 0...100)
-                        AdjustSlider(title: "Noise Reduction", key: \.noiseReduction, range: 0...100)
-                    }
-                    PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
-                        Picker("Aspect", selection: $model.cropAspect) {
-                            ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        AdjustSlider(title: "Straighten", key: \.straighten, range: -45...45, format: "%+.1f°")
-                        HStack {
-                            Button { model.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
-                            Button { model.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
-                            Spacer()
-                            Button(model.cropMode ? "Done" : "Crop…") { model.cropMode.toggle() }
-                        }
-                    }
-                    PanelSection(title: "Settings", onReset: nil, startExpanded: false) {
-                        Picker("RAW engine", selection: $model.rawEngine) {
-                            ForEach(RawEngine.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        Text("If a photo does not open with one engine, Capture tries the other one automatically.")
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                  }
-                    infoBlock
-                    HStack {
-                        Button("Copy") { model.copySettings() }
-                            .help("Copy adjustments (⇧⌘C)")
-                        Button("Paste") { model.pasteSettings() }
-                            .disabled(!model.canPaste)
-                            .help("Paste adjustments onto this photo (⇧⌘V)")
-                        Spacer()
-                        Button("Reset All") { model.resetAll() }
-                    }
-                    .padding(.top, 4)
-                }
-                .padding(10)
-                .disabled(!model.hasImage)
-            }
         }
-        .background(Color(white: 0.14))
+    }
+
+    private var detailsPage: some View {
+        Group {
+        }
     }
 
     // MARK: - White balance

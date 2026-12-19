@@ -76,7 +76,7 @@ enum ColorCube {
     private static var cachedData: Data?
 
     static func isNeeded(_ s: EditSettings) -> Bool {
-        s.colorBasic.contains { !$0.isZero } || s.colorAdvanced.contains { !$0.adjust.isZero }
+        s.colorBasic.contains { !$0.isZero } || s.colorAdvanced.contains { $0.enabled && !$0.adjust.isZero }
             || !s.skinTone.isZero || !s.colorBalance.isZero || s.blackWhite.enabled
     }
 
@@ -141,8 +141,9 @@ enum ColorCube {
             let w = range == .all ? 1 : HSL.window(h, center: range.center, halfWidth: range.halfWidth)
             addAdjust(a, weight: w * (range == .all ? 1 : chroma))
         }
-        for c in k.advanced where !c.adjust.isZero {
-            addAdjust(c.adjust, weight: HSL.window(h, center: c.center, halfWidth: c.halfWidth) * chroma)
+        for c in k.advanced where c.enabled && !c.adjust.isZero {
+            let lumaGuard = 1 - pow(abs(2 * l - 1), 4) // leave pure black and white alone
+            addAdjust(c.adjust, weight: c.weight(hue: h, saturation: s) * lumaGuard)
         }
         let skinW = HSL.window(h, center: k.skin.center, halfWidth: k.skin.halfWidth) * chroma
         if skinW > 0 && !k.skin.isZero {

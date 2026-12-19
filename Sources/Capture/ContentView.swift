@@ -18,18 +18,22 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            LeftPanel()
-                .frame(width: 320)
-            Divider()
+            if !model.fullScreenView {
+                LeftPanel()
+                    .frame(width: 320)
+                Divider()
+            }
             VStack(spacing: 0) {
-                ViewerHeader()
+                if !model.fullScreenView { ViewerHeader() }
                 ViewerView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                ViewerInfoBar()
+                if !model.fullScreenView { ViewerInfoBar() }
             }
-            Divider()
-            FilmstripView()
-                .frame(width: 210)
+            if !model.fullScreenView {
+                Divider()
+                FilmstripView()
+                    .frame(width: 210)
+            }
         }
         .background(Color(white: 0.11))
         .toolbar {

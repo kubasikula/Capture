@@ -101,6 +101,7 @@ final class AppModel: ObservableObject {
             UserDefaults.standard.set(rawEngine.rawValue, forKey: "rawEngine")
             clearCache()
             if let url = selected { open(url, force: true) }
+            startPreviewBuilder()
         }
     }
 
@@ -139,50 +140,111 @@ final class AppModel: ObservableObject {
     private var clickMonitor: Any?
     /// True after the user clicked into a text field, until they click elsewhere or press Return.
     var userIsTyping = false
+    @Published var fullScreenView = false
+    /// Background preview building for the whole folder.
+    @Published var buildDone = 0
+    @Published var buildTotal = 0
+    private var buildGeneration = 0
+    private let buildQueue = DispatchQueue(label: "capture.build", qos: .utility)
+    private var enteredFullScreenForView = false
 
     init() {
-        // Remember whether a text field got focus because the user clicked into it.
+        // Typing mode is on only after a click that lands in a text field.
+        // A click anywhere else ends it and takes focus away from any text field,
+        // so single-key shortcuts (W, Z, H, F, 0–5) keep working.
         clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
             guard let self = self else { return event }
             if event.type == .leftMouseDown {
-                DispatchQueue.main.async {
-                    let r = NSApp.keyWindow?.firstResponder
-                    self.userIsTyping = (r as? NSTextView)?.isFieldEditor == true
+                let inText = Self.isTextField(at: event)
+                self.userIsTyping = inText
+                if !inText, let window = event.window {
+                    DispatchQueue.main.async {
+                        if let tv = window.firstResponder as? NSTextView, tv.isFieldEditor {
+                            window.makeFirstResponder(nil)
+                        }
+                    }
                 }
             } else if event.keyCode == 36 || event.keyCode == 53 { // Return, Esc
                 DispatchQueue.main.async { self.userIsTyping = false }
             }
             return event
         }
-        // Number keys 0–5 rate the current photo, as long as no text field is being edited.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self else { return event }
-            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
-            guard mods.isEmpty, let chars = event.charactersIgnoringModifiers?.lowercased(), chars.count == 1
-            else { return event }
-            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
-               self.userIsTyping { return event }
-            switch chars {
-            case "w":
-                self.pickMode = self.pickMode == .whiteBalance ? .none : .whiteBalance
-            case "z":
-                self.pickMode = .none
-                self.tool = .zoom
-            case "h":
-                self.pickMode = .none
-                self.tool = .hand
-            default:
-                guard let n = Int(chars), (0...5).contains(n), self.selected != nil else { return event }
-                self.setRating(n)
-            }
-            NSApp.keyWindow?.makeFirstResponder(nil)
-            return nil
+            return self.handleShortcut(event) ? nil : event
         }
         if let path = UserDefaults.standard.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
                 setFolder(url, select: nil)
             }
+        }
+    }
+
+    // MARK: - Single-key shortcuts
+
+    private static func isTextField(at event: NSEvent) -> Bool {
+        guard let window = event.window, let content = window.contentView else { return false }
+        var view = content.hitTest(event.locationInWindow)
+        while let v = view {
+            if let tf = v as? NSTextField { return tf.isEditable }
+            if let tv = v as? NSTextView { return tv.isEditable }
+            view = v.superview
+        }
+        return false
+    }
+
+    /// Physical number-row keys, so ratings work on any keyboard layout (e.g. Czech, where they type ě š č…).
+    private static let digitKeyCodes: [UInt16: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5]
+
+    /// Returns true when the key was used as a shortcut.
+    private func handleShortcut(_ event: NSEvent) -> Bool {
+        let mods = event.modifierFlags.intersection([.command, .option, .control])
+        guard mods.isEmpty, !event.isARepeat || event.keyCode == 53 else { return false }
+        guard NSApp.modalWindow == nil, event.window?.isSheet != true, event.window?.attachedSheet == nil else { return false }
+        if userIsTyping, let tv = event.window?.firstResponder as? NSTextView, tv.isFieldEditor { return false }
+        let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if event.keyCode == 53 { // Esc
+            if fullScreenView { setFullScreenView(false); return true }
+            if pickMode != .none { pickMode = .none; return true }
+            return false
+        }
+        if event.modifierFlags.contains(.shift) { return false }
+        switch chars {
+        case "w":
+            pickMode = pickMode == .whiteBalance ? .none : .whiteBalance
+        case "z":
+            pickMode = .none
+            tool = .zoom
+        case "h":
+            pickMode = .none
+            tool = .hand
+        case "f":
+            setFullScreenView(!fullScreenView)
+        default:
+            let n = Self.digitKeyCodes[event.keyCode] ?? Int(chars)
+            guard let n = n, (0...5).contains(n), selected != nil else { return false }
+            setRating(n)
+        }
+        if let w = event.window, let tv = w.firstResponder as? NSTextView, tv.isFieldEditor {
+            w.makeFirstResponder(nil)
+        }
+        return true
+    }
+
+    /// Shows only the photo, filling the screen (F). Esc or F again returns.
+    func setFullScreenView(_ on: Bool) {
+        guard on != fullScreenView else { return }
+        fullScreenView = on
+        guard let window = NSApp.keyWindow ?? NSApp.mainWindow else { return }
+        window.toolbar?.isVisible = !on
+        let isFull = window.styleMask.contains(.fullScreen)
+        if on && !isFull {
+            enteredFullScreenForView = true
+            window.toggleFullScreen(nil)
+        } else if !on && isFull && enteredFullScreenForView {
+            enteredFullScreenForView = false
+            window.toggleFullScreen(nil)
         }
     }
 
@@ -237,6 +299,48 @@ final class AppModel: ObservableObject {
         } else {
             selected = nil
             clearImage()
+        }
+        startPreviewBuilder()
+    }
+
+    /// Decodes every photo of the folder in the background and keeps its preview on disk,
+    /// so later each photo opens almost instantly. Pauses while the user's photo is loading.
+    func startPreviewBuilder() {
+        buildGeneration += 1
+        let gen = buildGeneration
+        let engine = rawEngine
+        var urls = files
+        if let sel = selected, let i = urls.firstIndex(of: sel) {
+            // Nearest to the current photo first.
+            urls = urls.indices.sorted { abs($0 - i) < abs($1 - i) || (abs($0 - i) == abs($1 - i) && $0 > $1) }.map { urls[$0] }
+        }
+        buildTotal = urls.count
+        buildDone = 0
+        buildQueue.async { [weak self] in
+            for url in urls {
+                var skip = false
+                while true {
+                    var stop = false, busy = false
+                    DispatchQueue.main.sync {
+                        guard let self = self else { stop = true; return }
+                        stop = self.buildGeneration != gen || self.rawEngine != engine
+                        busy = self.isLoading || !self.prefetching.isEmpty
+                        skip = self.cache[url] != nil
+                    }
+                    if stop { return }
+                    if !busy { break }
+                    Thread.sleep(forTimeInterval: 0.3)
+                }
+                if !skip && !ProxyCache.contains(url, preferred: engine) {
+                    autoreleasepool {
+                        _ = try? ImageLoader.load(url: url, preferred: engine, storeNow: true)
+                    }
+                }
+                DispatchQueue.main.async {
+                    guard let self = self, self.buildGeneration == gen else { return }
+                    self.buildDone += 1
+                }
+            }
         }
     }
 
@@ -741,10 +845,9 @@ final class AppModel: ObservableObject {
                             } ?? .red
                         }
                     case .colorAdvanced:
-                        let range = CustomColorRange(center: hsl.h)
+                        let range = CustomColorRange(center: hsl.h, saturation: hsl.s, lightness: hsl.l)
                         self.settings.colorAdvanced.append(range)
                         self.selectedAdvancedID = range.id
-                        self.pickMode = .none
                     default:
                         self.settings.skinTone.center = hsl.h
                         self.settings.skinTone.targetSaturation = hsl.s

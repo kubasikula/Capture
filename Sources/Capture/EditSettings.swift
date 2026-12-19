@@ -172,11 +172,57 @@ enum ColorRange: Int, CaseIterable, Identifiable {
     var halfWidth: Double { [180, 25, 20, 25, 40, 30, 35, 30, 30][rawValue] }
 }
 
+/// A color range of the Advanced color editor: a slice of the color wheel
+/// (hue from center − halfWidth to center + halfWidth, saturation from satLow to satHigh).
 struct CustomColorRange: Codable, Equatable, Identifiable {
     var id = UUID()
+    var enabled = true
     var center: Double          // hue in degrees
     var halfWidth: Double = 25  // degrees
+    var satLow: Double = 0.08   // 0...1, inner edge of the slice
+    var satHigh: Double = 1     // 0...1, outer edge of the slice
+    var smoothness: Double = 20 // 0...100, how softly the edges fade
+    var pickedSaturation: Double = 0.5
+    var pickedLightness: Double = 0.5
     var adjust = HSLAdjust()
+
+    init(center: Double, saturation: Double = 0.5, lightness: Double = 0.5) {
+        self.center = center
+        pickedSaturation = saturation
+        pickedLightness = lightness
+        satLow = max(0.03, min(0.6, saturation * 0.35))
+    }
+
+    enum CodingKeys: String, CodingKey {
+        case id, enabled, center, halfWidth, satLow, satHigh, smoothness, pickedSaturation, pickedLightness, adjust
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        center = (try? c.decode(Double.self, forKey: .center)) ?? 0
+        halfWidth = (try? c.decode(Double.self, forKey: .halfWidth)) ?? 25
+        satLow = (try? c.decode(Double.self, forKey: .satLow)) ?? 0.08
+        satHigh = (try? c.decode(Double.self, forKey: .satHigh)) ?? 1
+        smoothness = (try? c.decode(Double.self, forKey: .smoothness)) ?? 20
+        pickedSaturation = (try? c.decode(Double.self, forKey: .pickedSaturation)) ?? 0.5
+        pickedLightness = (try? c.decode(Double.self, forKey: .pickedLightness)) ?? 0.5
+        adjust = (try? c.decode(HSLAdjust.self, forKey: .adjust)) ?? HSLAdjust()
+    }
+
+    /// How much a color belongs to this range, 0...1.
+    func weight(hue h: Double, saturation s: Double) -> Double {
+        let soft = smoothness / 100
+        let hueFeather = 4 + soft * 50
+        let d = abs(HSL.hueDistance(h, center)) - halfWidth
+        let wh: Double = d <= 0 ? 1 : (d >= hueFeather ? 0 : 0.5 + 0.5 * cos(d / hueFeather * .pi))
+        guard wh > 0 else { return 0 }
+        let satFeather = 0.02 + soft * 0.25
+        func edge(_ x: Double) -> Double { x <= 0 ? 1 : (x >= satFeather ? 0 : 0.5 + 0.5 * cos(x / satFeather * .pi)) }
+        let ws = edge(satLow - s) * edge(s - satHigh)
+        return wh * ws
+    }
 }
 
 struct SkinToneSettings: Codable, Equatable {

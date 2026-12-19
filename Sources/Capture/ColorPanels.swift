@@ -95,7 +95,7 @@ struct ColorEditorSection: View {
             SectionTabs(items: [(.basic, "Basic"), (.advanced, "Advanced"), (.skin, "Skin Tone")], selection: $tab)
             switch tab {
             case .basic: basic
-            case .advanced: advanced
+            case .advanced: AdvancedColorEditor()
             case .skin: skin
             }
         }
@@ -139,43 +139,6 @@ struct ColorEditorSection: View {
         }
         .buttonStyle(.plain)
         .help(r.name)
-    }
-
-    private var advanced: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                Text("Pick colors in the photo to add ranges.").font(.caption).foregroundColor(.secondary)
-                Spacer()
-                eyedropperButton(model, .colorAdvanced, help: "Pick a color to add a custom range")
-            }
-            ForEach(model.settings.colorAdvanced) { range in
-                HStack(spacing: 8) {
-                    RoundedRectangle(cornerRadius: 3).fill(hueColor(range.center)).frame(width: 18, height: 18)
-                    Text(String(format: "Hue %.0f°", range.center)).font(.system(size: 12))
-                    Spacer()
-                    Button {
-                        model.settings.colorAdvanced.removeAll { $0.id == range.id }
-                    } label: { Image(systemName: "trash") }
-                    .buttonStyle(.plain).foregroundColor(.secondary)
-                }
-                .padding(4)
-                .background(model.selectedAdvancedID == range.id ? Color(white: 0.25) : Color.clear,
-                            in: RoundedRectangle(cornerRadius: 4))
-                .contentShape(Rectangle())
-                .onTapGesture { model.selectedAdvancedID = range.id }
-            }
-            if let id = model.selectedAdvancedID,
-               let i = model.settings.colorAdvanced.firstIndex(where: { $0.id == id }) {
-                ValueSlider(title: "Range", value: Binding(
-                    get: { model.settings.colorAdvanced[i].halfWidth },
-                    set: { model.settings.colorAdvanced[i].halfWidth = $0 }
-                ), range: 5...90, format: "%.0f°", resetValue: 25)
-                hslSliders(Binding(
-                    get: { model.settings.colorAdvanced[i].adjust },
-                    set: { model.settings.colorAdvanced[i].adjust = $0 }
-                ))
-            }
-        }
     }
 
     private var skin: some View {

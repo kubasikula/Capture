@@ -1,0 +1,156 @@
+import Foundation
+import CoreImage
+import CryptoKit
+
+/// Keeps the decoded preview of every photo on disk (like a catalog's previews),
+/// so a photo that was opened or pre-built once opens almost instantly.
+/// Stored in ~/Library/Caches/Capture/Previews, at most `limitBytes`, oldest removed first.
+enum ProxyCache {
+    static let limitBytes: Int64 = 3 * 1024 * 1024 * 1024
+    private static let version = 1
+
+    private struct Meta: Codable {
+        var version: Int
+        var engine: String
+        var width: Int
+        var height: Int
+        var pixelWidth: Double
+        var pixelHeight: Double
+        var kelvin: Double
+        var tint: Double
+        var haze: RGBColor
+    }
+
+    static let directory: URL = {
+        let base = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Capture/Previews", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }()
+
+    private static let linearSpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+    private static let ioLock = NSLock()
+    private static var writesSinceTrim = 0
+
+    /// File identity: path, size and modification date, plus the preferred engine.
+    private static func key(for url: URL, preferred: RawEngine) -> String? {
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
+        let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
+        let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        let text = "\(url.path)|\(size)|\(mtime)|\(preferred.rawValue)|\(ImageLoader.proxyMaxSide)|v\(version)"
+        let digest = SHA256.hash(data: Data(text.utf8))
+        return digest.map { String(format: "%02x", $0) }.joined()
+    }
+
+    private static func files(_ key: String) -> (meta: URL, pixels: URL) {
+        (directory.appendingPathComponent(key + ".json"), directory.appendingPathComponent(key + ".px"))
+    }
+
+    static func contains(_ url: URL, preferred: RawEngine) -> Bool {
+        guard let k = key(for: url, preferred: preferred) else { return false }
+        return FileManager.default.fileExists(atPath: files(k).pixels.path)
+    }
+
+    // MARK: - Read
+
+    static func load(url: URL, preferred: RawEngine) -> LoadedImage? {
+        guard let k = key(for: url, preferred: preferred) else { return nil }
+        let f = files(k)
+        guard let metaData = try? Data(contentsOf: f.meta),
+              let meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version,
+              let packed = try? Data(contentsOf: f.pixels),
+              let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data
+        else { return nil }
+        let w = meta.width, h = meta.height
+        guard w > 0, h > 0, raw.count == w * h * 6 else { return nil }
+
+        // RGB half floats -> RGBA half floats (alpha = 1).
+        var rgba = Data(count: w * h * 8)
+        raw.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            rgba.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                let s = src.bindMemory(to: UInt16.self)
+                let d = dst.bindMemory(to: UInt16.self)
+                var si = 0, di = 0
+                for _ in 0..<(w * h) {
+                    d[di] = s[si]; d[di + 1] = s[si + 1]; d[di + 2] = s[si + 2]; d[di + 3] = 0x3C00
+                    si += 3; di += 4
+                }
+            }
+        }
+        let proxy = CIImage(bitmapData: rgba, bytesPerRow: w * 8, size: CGSize(width: w, height: h),
+                            format: .RGBAh, colorSpace: linearSpace)
+        // Mark as recently used.
+        try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.pixels.path)
+
+        let ctx = RenderContext(asShotKelvin: meta.kelvin, asShotTint: meta.tint, autoHaze: meta.haze)
+        return LoadedImage(url: url, proxy: proxy, engine: meta.engine,
+                           pixelSize: CGSize(width: meta.pixelWidth, height: meta.pixelHeight), context: ctx,
+                           makeFull: ImageLoader.fullDecoder(url: url, engine: meta.engine))
+    }
+
+    // MARK: - Write
+
+    static func store(_ image: LoadedImage, preferred: RawEngine) {
+        guard let k = key(for: image.url, preferred: preferred) else { return }
+        let e = image.proxy.extent.integral
+        let w = Int(e.width), h = Int(e.height)
+        guard w > 0, h > 0, !e.isInfinite else { return }
+        var rgba = Data(count: w * h * 8)
+        rgba.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) in
+            Renderer.shared.context.render(image.proxy, toBitmap: buf.baseAddress!, rowBytes: w * 8,
+                                           bounds: e, format: .RGBAh, colorSpace: linearSpace)
+        }
+        var rgb = Data(count: w * h * 6)
+        rgba.withUnsafeBytes { (src: UnsafeRawBufferPointer) in
+            rgb.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) in
+                let s = src.bindMemory(to: UInt16.self)
+                let d = dst.bindMemory(to: UInt16.self)
+                var si = 0, di = 0
+                for _ in 0..<(w * h) {
+                    d[di] = s[si]; d[di + 1] = s[si + 1]; d[di + 2] = s[si + 2]
+                    si += 4; di += 3
+                }
+            }
+        }
+        guard let packed = try? (rgb as NSData).compressed(using: .lzfse) as Data else { return }
+        let meta = Meta(version: version, engine: image.engine, width: w, height: h,
+                        pixelWidth: Double(image.pixelSize.width), pixelHeight: Double(image.pixelSize.height),
+                        kelvin: image.context.asShotKelvin, tint: image.context.asShotTint,
+                        haze: image.context.autoHaze)
+        guard let metaData = try? JSONEncoder().encode(meta) else { return }
+        let f = files(k)
+        ioLock.lock()
+        defer { ioLock.unlock() }
+        do {
+            try packed.write(to: f.pixels, options: .atomic)
+            try metaData.write(to: f.meta, options: .atomic)
+        } catch {
+            try? FileManager.default.removeItem(at: f.pixels)
+            return
+        }
+        writesSinceTrim += 1
+        if writesSinceTrim >= 15 {
+            writesSinceTrim = 0
+            trim()
+        }
+    }
+
+    /// Removes the least recently used previews above the size limit.
+    static func trim() {
+        let keys: [URLResourceKey] = [.fileSizeKey, .contentModificationDateKey]
+        guard let items = try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: keys, options: [.skipsHiddenFiles]) else { return }
+        var entries: [(url: URL, size: Int64, date: Date)] = items.filter { $0.pathExtension == "px" }.map {
+            let v = try? $0.resourceValues(forKeys: Set(keys))
+            return (url: $0, size: Int64(v?.fileSize ?? 0), date: v?.contentModificationDate ?? Date.distantPast)
+        }
+        var total = entries.reduce(Int64(0)) { $0 + $1.size }
+        guard total > limitBytes else { return }
+        entries.sort { $0.date < $1.date }
+        for e in entries where total > limitBytes {
+            try? FileManager.default.removeItem(at: e.url)
+            try? FileManager.default.removeItem(at: e.url.deletingPathExtension().appendingPathExtension("json"))
+            total -= e.size
+        }
+    }
+}
