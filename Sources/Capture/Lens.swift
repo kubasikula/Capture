@@ -89,29 +89,26 @@ enum Lens {
         return img.cropped(to: e)
     }
 
+    /// Takes red from the first image, green from the second and blue from the third.
+    private static let combineKernel = CIColorKernel(source: """
+    kernel vec4 capCombineRGB(__sample r, __sample g, __sample b) {
+        return vec4(r.r, g.g, b.b, g.a);
+    }
+    """)
+
     private static func chromatic(_ img: CIImage, red: Double, blue: Double) -> CIImage {
         let e = img.extent
-        func channel(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat, alpha: CGFloat) -> CIImage {
-            img.applyingFilter("CIColorMatrix", parameters: [
-                "inputRVector": CIVector(x: r, y: 0, z: 0, w: 0),
-                "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
-                "inputBVector": CIVector(x: 0, y: 0, z: b, w: 0),
-                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: alpha),
-            ])
-        }
-        func scaled(_ im: CIImage, _ f: CGFloat) -> CIImage {
-            guard f != 1 else { return im }
+        func scaled(_ f: CGFloat) -> CIImage {
+            guard f != 1 else { return img }
             let t = CGAffineTransform(translationX: -e.midX, y: -e.midY)
                 .concatenating(CGAffineTransform(scaleX: f, y: f))
                 .concatenating(CGAffineTransform(translationX: e.midX, y: e.midY))
-            return im.clampedToExtent().transformed(by: t).cropped(to: e)
+            return img.clampedToExtent().transformed(by: t).cropped(to: e)
         }
-        let r = scaled(channel(1, 0, 0, alpha: 0), 1 + CGFloat(red) / 100 * 0.004)
-        let g = channel(0, 1, 0, alpha: 1)
-        let b = scaled(channel(0, 0, 1, alpha: 0), 1 + CGFloat(blue) / 100 * 0.004)
-        return r.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: g])
-            .applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: b])
-            .cropped(to: e)
+        guard let k = combineKernel else { return img }
+        let r = scaled(1 + CGFloat(red) / 100 * 0.004)
+        let b = scaled(1 + CGFloat(blue) / 100 * 0.004)
+        return k.apply(extent: e, arguments: [r, img, b]) ?? img
     }
 
     private static func keystone(_ img: CIImage, _ s: EditSettings) -> CIImage {
