@@ -76,7 +76,8 @@ final class Renderer {
         let scale = min(1, maxSide / max(e.width, e.height))
         var scaled = image
         if scale < 1 {
-            scaled = image.applyingFilter("CILanczosScaleTransform", parameters: [
+            // Bicubic is several times faster than Lanczos here and looks the same at this ratio.
+            scaled = image.applyingFilter("CIBicubicScaleTransform", parameters: [
                 kCIInputScaleKey: scale,
                 kCIInputAspectRatioKey: 1.0,
             ])

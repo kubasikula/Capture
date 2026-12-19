@@ -495,7 +495,8 @@ final class AppModel: ObservableObject {
             guard let self = self, self.isCurrentLoad(token) else { return }
             let waited = Date().timeIntervalSince(self.openStartedAt(token))
             let t0 = Date()
-            let result = Result { try ImageLoader.load(url: url, preferred: engine, draft: true) }
+            // Draft mode measured slower than normal decoding at preview size, so it is not used.
+            let result = Result { try ImageLoader.load(url: url, preferred: engine) }
             let took = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
                 self.openTiming = String(format: "queue %.1f s, read/decode %.1f s", waited, took)
