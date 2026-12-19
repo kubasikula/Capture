@@ -5,7 +5,7 @@ struct ContentView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            AdjustmentsPanel()
+            LeftPanel()
                 .frame(width: 320)
             Divider()
             VStack(spacing: 0) {
@@ -34,6 +34,8 @@ struct ContentView: View {
                 .frame(width: 200)
                 .disabled(!model.hasImage || model.cropMode)
                 .help("Compare with the unedited photo (⌘Y)")
+                ZoomControls()
+                    .padding(.leading, 12)
             }
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { model.rotate(clockwise: false) } label: {

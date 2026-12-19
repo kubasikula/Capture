@@ -361,7 +361,7 @@ struct ValueSlider: View {
                 .onTapGesture(count: 2) { reset() }
                 .help("Double-click to reset")
             ResettableSlider(value: $value, range: range, resetValue: resetValue, track: track, onReset: reset)
-                .frame(height: 16)
+                .frame(height: 18)
             Text(valueText)
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundColor(abs(value - resetValue) < 0.0001 ? .secondary : .primary)
@@ -390,13 +390,26 @@ struct ResettableSlider: View {
 
     @State private var grabOffset: CGFloat?
     @State private var lastClick: Date?
+    @State private var live: Double?
+    @State private var lastSent = Date.distantPast
+
+    /// The knob follows the pointer at once; the photo is updated at most 30 times a second.
+    private func send(_ v: Double, force: Bool = false) {
+        live = v
+        let now = Date()
+        if force || now.timeIntervalSince(lastSent) > 1.0 / 30 {
+            lastSent = now
+            value = v
+        }
+    }
 
     var body: some View {
         GeometryReader { geo in
+            let shown = live ?? value
             let w = geo.size.width
             let knob: CGFloat = 12
             let usable = max(1, w - knob)
-            let fraction = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
+            let fraction = CGFloat((shown - range.lowerBound) / (range.upperBound - range.lowerBound))
             let x = knob / 2 + min(1, max(0, fraction)) * usable
             let zeroFraction = CGFloat((min(max(resetValue, range.lowerBound), range.upperBound) - range.lowerBound)
                                        / (range.upperBound - range.lowerBound))
@@ -431,16 +444,18 @@ struct ResettableSlider: View {
                     .onChanged { v in
                         if grabOffset == nil {
                             // Grabbing the knob keeps it under the pointer; clicking the track jumps there.
-                            grabOffset = abs(v.startLocation.x - x) <= knob ? v.startLocation.x - x : 0
+                            grabOffset = abs(v.startLocation.x - x) <= knob * 1.2 ? v.startLocation.x - x : 0
                         }
                         let px = v.location.x - (grabOffset ?? 0)
                         let f = Double(min(1, max(0, (px - knob / 2) / usable)))
-                        let moved = abs(v.translation.width) > 1
+                        let moved = abs(v.translation.width) > 0.5
                         if moved || grabOffset == 0 {
-                            value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                            send(range.lowerBound + f * (range.upperBound - range.lowerBound))
                         }
                     }
                     .onEnded { v in
+                        if let l = live { send(l, force: true) }
+                        live = nil
                         grabOffset = nil
                         if abs(v.translation.width) < 2 && abs(v.translation.height) < 2 {
                             let now = Date()

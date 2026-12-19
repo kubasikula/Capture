@@ -12,8 +12,6 @@ struct ViewerHeader: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
             Spacer()
-            ZoomControls()
-            Spacer()
             RGBReadout(hover: model.hover)
         }
         .padding(.horizontal, 12)
@@ -73,7 +71,7 @@ struct RGBReadout: View {
 /// Bar under the photo: camera settings, file name and rating.
 struct ViewerInfoBar: View {
     @EnvironmentObject var model: AppModel
-    @ObservedObject private var ratings = RatingStore.shared
+    @ObservedObject private var ratings = PhotoMetaStore.shared
 
     var body: some View {
         let info = model.shotInfo
@@ -89,6 +87,7 @@ struct ViewerInfoBar: View {
             HStack {
                 Spacer()
                 if let url = model.selected {
+                    ColorTagMenu(tag: ratings.colorTag(for: url)) { model.setColorTag($0, for: url) }
                     StarRatingView(rating: ratings.rating(for: url)) { model.setRating($0, for: url) }
                 }
             }
@@ -283,5 +282,52 @@ struct PickerOverlay: View {
         case .levelsWhite: return "Click the point that should be white"
         case .none: return ""
         }
+    }
+}
+
+/// Color tag square that opens a menu of tags.
+struct ColorTagMenu: View {
+    let tag: ColorTag
+    var size: CGFloat = 12
+    let onSet: (ColorTag) -> Void
+
+    var body: some View {
+        Button {
+            ClosureMenu.popUp(ColorTag.allCases.map { t in
+                (t.name, t == tag, { onSet(t) })
+            })
+        } label: {
+            ColorTagSwatch(tag: tag, size: size)
+                .frame(width: size + 6, height: size + 6)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .help("Color tag")
+    }
+}
+
+/// Pops up a plain AppKit menu at the mouse pointer.
+final class ClosureMenu: NSObject {
+    private static var current: ClosureMenu?
+    private var actions: [() -> Void] = []
+
+    static func popUp(_ items: [(String, Bool, () -> Void)]) {
+        let holder = ClosureMenu()
+        let menu = NSMenu()
+        for (i, item) in items.enumerated() {
+            let mi = NSMenuItem(title: item.0, action: #selector(run(_:)), keyEquivalent: "")
+            mi.target = holder
+            mi.tag = i
+            mi.state = item.1 ? .on : .off
+            holder.actions.append(item.2)
+            menu.addItem(mi)
+        }
+        current = holder
+        menu.popUp(positioning: nil, at: NSEvent.mouseLocation, in: nil)
+    }
+
+    @objc private func run(_ sender: NSMenuItem) {
+        actions[sender.tag]()
+        ClosureMenu.current = nil
     }
 }

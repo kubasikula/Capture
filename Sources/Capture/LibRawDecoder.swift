@@ -35,11 +35,9 @@ enum LibRawDecoder {
         raw.pointee.params.no_auto_bright = 0
         raw.pointee.params.highlight = 0      // clip highlights
         if preview {
-            if raw.pointee.idata.filters == 9 {
-                raw.pointee.params.user_qual = 0  // X-Trans: 1-pass Markesteijn
-            } else {
-                raw.pointee.params.half_size = 1  // Bayer: 2x2 binning, no demosaic
-            }
+            // Half resolution without full demosaicing: several times faster,
+            // and still larger than the on-screen preview (works for Bayer and X-Trans).
+            raw.pointee.params.half_size = 1
         }
         let sizes = raw.pointee.sizes
         var native = CGSize(width: Int(sizes.width), height: Int(sizes.height))
@@ -107,7 +105,8 @@ enum LibRawDecoder {
 
     /// Reads camera settings without decoding the image.
     static func fillShotInfo(_ info: inout ShotInfo, url: URL) {
-        lock.lock()
+        // Never wait for a running decode just for the info line.
+        guard lock.try() else { return }
         defer { lock.unlock() }
         guard let raw = libraw_init(0) else { return }
         defer { libraw_close(raw) }

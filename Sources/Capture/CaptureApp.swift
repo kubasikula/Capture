@@ -104,9 +104,18 @@ struct CaptureApp: App {
                 Button("Exposure Warning") { model.exposureWarning.toggle() }
                     .keyboardShortcut("w", modifiers: [.command, .shift])
                 Divider()
-                ForEach(0...5, id: \.self) { n in
-                    Button(n == 0 ? "No Rating" : String(repeating: "★", count: n)) { model.setRating(n) }
+                Menu("Rating (keys 0–5)") {
+                    ForEach(0...5, id: \.self) { n in
+                        Button(n == 0 ? "No Rating" : String(repeating: "★", count: n)) { model.setRating(n) }
+                    }
                 }
+                Menu("Color Tag") {
+                    ForEach(ColorTag.allCases) { t in
+                        Button(t.name) { model.setColorTag(t) }
+                    }
+                }
+                Button("Add to New Album…") { model.newAlbum(addingCurrent: true) }
+                    .disabled(model.selected == nil)
             }
         }
     }

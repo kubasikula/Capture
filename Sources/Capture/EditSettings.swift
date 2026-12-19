@@ -235,36 +235,6 @@ struct EditSettings: Codable, Equatable {
     var isDefault: Bool { self == EditSettings() }
 }
 
-/// Star ratings (0...5) per file, kept by Capture, not written into the photo.
-final class RatingStore: ObservableObject {
-    static let shared = RatingStore()
-    @Published private(set) var ratings: [String: Int] = [:]
-
-    private let fileURL: URL = {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("Capture", isDirectory: true)
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        return dir.appendingPathComponent("Ratings.json")
-    }()
-
-    private init() {
-        if let data = try? Data(contentsOf: fileURL),
-           let dict = try? JSONDecoder().decode([String: Int].self, from: data) {
-            ratings = dict
-        }
-    }
-
-    func rating(for url: URL) -> Int { ratings[url.standardizedFileURL.path] ?? 0 }
-
-    func setRating(_ value: Int, for url: URL) {
-        let key = url.standardizedFileURL.path
-        ratings[key] = value == 0 ? nil : min(5, max(0, value))
-        if let data = try? JSONEncoder().encode(ratings) {
-            try? data.write(to: fileURL, options: .atomic)
-        }
-    }
-}
-
 /// Saves edit settings in Application Support, keyed by the file's path,
 /// so the original photo is never touched.
 enum EditStore {
@@ -294,8 +264,14 @@ enum EditStore {
         return try? JSONDecoder().decode(EditSettings.self, from: data)
     }
 
+    private static var existsCache: [String: Bool] = [:]
+    private static let cacheLock = NSLock()
+
     static func save(_ settings: EditSettings, for url: URL) {
         let target = fileURL(for: url)
+        cacheLock.lock()
+        existsCache[url.path] = !settings.isDefault
+        cacheLock.unlock()
         if settings.isDefault {
             try? FileManager.default.removeItem(at: target)
             return
@@ -305,7 +281,13 @@ enum EditStore {
         }
     }
 
+    /// Cached, because the browser asks for every photo on each redraw.
     static func hasEdits(for url: URL) -> Bool {
-        FileManager.default.fileExists(atPath: fileURL(for: url).path)
+        cacheLock.lock()
+        defer { cacheLock.unlock() }
+        if let v = existsCache[url.path] { return v }
+        let v = FileManager.default.fileExists(atPath: fileURL(for: url).path)
+        existsCache[url.path] = v
+        return v
     }
 }

@@ -30,7 +30,12 @@ enum CompareMode: String, CaseIterable, Identifiable {
 final class AppModel: ObservableObject {
     // Browsing
     @Published var folder: URL?
+    @Published private(set) var source: PhotoSource?
+    @Published private(set) var sourceFiles: [URL] = []
+    /// The photos shown in the browser: the folder or album, after filters.
     @Published var files: [URL] = []
+    @Published private(set) var facts: [URL: PhotoFacts] = [:]
+    @Published var filters = FilterState() { didSet { if filters != oldValue { refilter() } } }
     @Published var selected: URL?
 
     // Current photo
@@ -116,16 +121,34 @@ final class AppModel: ObservableObject {
     var canPaste: Bool { clipboard != nil && hasImage }
 
     private var keyMonitor: Any?
+    private var clickMonitor: Any?
+    /// True after the user clicked into a text field, until they click elsewhere or press Return.
+    var userIsTyping = false
 
     init() {
+        // Remember whether a text field got focus because the user clicked into it.
+        clickMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown, .keyDown]) { [weak self] event in
+            guard let self = self else { return event }
+            if event.type == .leftMouseDown {
+                DispatchQueue.main.async {
+                    let r = NSApp.keyWindow?.firstResponder
+                    self.userIsTyping = (r as? NSTextView)?.isFieldEditor == true
+                }
+            } else if event.keyCode == 36 || event.keyCode == 53 { // Return, Esc
+                DispatchQueue.main.async { self.userIsTyping = false }
+            }
+            return event
+        }
         // Number keys 0–5 rate the current photo, as long as no text field is being edited.
         keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
             guard let self = self else { return event }
             let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
             guard mods.isEmpty, let chars = event.charactersIgnoringModifiers, chars.count == 1,
                   let n = Int(chars), (0...5).contains(n) else { return event }
-            if NSApp.keyWindow?.firstResponder is NSText { return event }
+            if let editor = NSApp.keyWindow?.firstResponder as? NSTextView, editor.isFieldEditor,
+               self.userIsTyping { return event }
             guard self.selected != nil else { return event }
+            NSApp.keyWindow?.makeFirstResponder(nil)
             self.setRating(n)
             return nil
         }
@@ -158,17 +181,77 @@ final class AppModel: ObservableObject {
 
     func setFolder(_ url: URL, select file: URL?) {
         folder = url
+        source = .folder(url)
         UserDefaults.standard.set(url.path, forKey: "lastFolder")
+        LibraryStore.shared.addFolder(url)
         let contents = (try? FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
-        files = contents.filter(ImageLoader.isSupported)
-            .sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        setSourceFiles(contents.filter(ImageLoader.isSupported), select: file)
+    }
+
+    func openAlbum(_ album: Album) {
+        folder = nil
+        source = .album(album.id)
+        let urls = album.paths.map { URL(fileURLWithPath: $0) }
+            .filter { FileManager.default.fileExists(atPath: $0.path) }
+        setSourceFiles(urls, select: nil)
+    }
+
+    private func setSourceFiles(_ urls: [URL], select file: URL?) {
+        sourceFiles = urls.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }
+        filters = FilterState()
+        refilter()
+        loadFacts(for: sourceFiles)
         if let file = file {
             open(file)
+        } else if let sel = selected, files.contains(sel) {
+            // keep the current photo
         } else if let first = files.first {
             open(first)
         } else {
+            selected = nil
             clearImage()
+        }
+    }
+
+    /// Applies the filters to the current folder or album.
+    func refilter() {
+        let meta = PhotoMetaStore.shared
+        let f = filters
+        let search = f.search.trimmingCharacters(in: .whitespaces).lowercased()
+        files = sourceFiles.filter { url in
+            if !search.isEmpty {
+                let facts = self.facts[url]
+                let words = meta.meta(for: url).keywords + (facts?.keywords ?? [])
+                let hit = url.lastPathComponent.lowercased().contains(search)
+                    || words.contains { $0.lowercased().contains(search) }
+                if !hit { return false }
+            }
+            let m = meta.meta(for: url)
+            if !f.colorTags.isEmpty && !f.colorTags.contains(m.colorTag) { return false }
+            if !f.ratings.isEmpty && !f.ratings.contains(m.rating) { return false }
+            let facts = self.facts[url]
+            if !f.isos.isEmpty && !(facts?.iso.map { f.isos.contains($0) } ?? false) { return false }
+            if !f.days.isEmpty && !(facts?.day.map { f.days.contains($0) } ?? false) { return false }
+            if !f.keywords.isEmpty {
+                let words = Set(m.keywords + (facts?.keywords ?? []))
+                if words.isDisjoint(with: f.keywords) { return false }
+            }
+            return true
+        }
+    }
+
+    private func loadFacts(for urls: [URL]) {
+        let missing = urls.filter { facts[$0] == nil }
+        guard !missing.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async { [weak self] in
+            var found: [URL: PhotoFacts] = [:]
+            for u in missing { found[u] = FactsReader.facts(for: u) }
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.facts.merge(found) { a, _ in a }
+                if self.filters.isActive { self.refilter() }
+            }
         }
     }
 
@@ -196,20 +279,23 @@ final class AppModel: ObservableObject {
         previewQueue.async { [weak self] in
             guard let self = self, self.isCurrentLoad(token) else { return }
             let preview = ImageLoader.embeddedPreview(for: url)
+            DispatchQueue.main.async {
+                guard token == self.loadToken, self.isLoading, let preview = preview else { return }
+                self.afterImage = preview
+                self.beforeImage = nil
+                self.detail = nil
+            }
             let hist = preview.map { Renderer.shared.histogram(of: $0) }
             let info = ImageLoader.shotInfo(for: url)
             DispatchQueue.main.async {
                 guard token == self.loadToken else { return }
                 self.shotInfoCache[url] = info
                 self.shotInfo = info
-                if self.isLoading, let preview = preview {
-                    self.afterImage = preview
-                    self.beforeImage = nil
-                    self.histogram = hist ?? Histogram()
-                }
+                if self.isLoading, preview != nil { self.histogram = hist ?? Histogram() }
             }
         }
-        // 2. Decode the RAW at preview size.
+        // 2. Decode the RAW at preview size, unless a background prefetch is already doing it.
+        if prefetching.contains(url) { return }
         let engine = rawEngine
         loadQueue.async { [weak self] in
             guard let self = self, self.isCurrentLoad(token) else { return }
@@ -270,7 +356,7 @@ final class AppModel: ObservableObject {
     /// Decodes the next and previous photos in the background so switching is instant.
     private func prefetchNeighbors() {
         guard let sel = selected, let i = files.firstIndex(of: sel) else { return }
-        let candidates = [i + 1, i - 1, i + 2].filter { files.indices.contains($0) }.map { files[$0] }
+        let candidates = [i + 1, i - 1].filter { files.indices.contains($0) }.map { files[$0] }
         let engine = rawEngine
         for url in candidates where cache[url] == nil && !prefetching.contains(url) {
             prefetching.insert(url)
@@ -280,7 +366,7 @@ final class AppModel: ObservableObject {
                 var wanted = false
                 DispatchQueue.main.sync {
                     if let s = self.selected, let a = self.files.firstIndex(of: s), let b = self.files.firstIndex(of: url) {
-                        wanted = abs(a - b) <= 2 && engine == self.rawEngine
+                        wanted = abs(a - b) <= 1 && engine == self.rawEngine && self.loaded != nil
                     }
                 }
                 let image = wanted ? (try? ImageLoader.load(url: url, preferred: engine)) : nil
@@ -290,6 +376,16 @@ final class AppModel: ObservableObject {
                     if let image = image, engine == self.rawEngine {
                         self.store(image)
                         if let info = info { self.shotInfoCache[url] = info }
+                    }
+                    // The user opened this photo while it was being prefetched.
+                    if self.selected == url && self.loaded == nil {
+                        if let image = image, engine == self.rawEngine {
+                            self.isLoading = false
+                            self.apply(image, shotInfo: self.shotInfoCache[url] ?? self.shotInfo)
+                            self.prefetchNeighbors()
+                        } else {
+                            self.open(url, force: true)
+                        }
                     }
                 }
             }
@@ -571,9 +667,8 @@ final class AppModel: ObservableObject {
 
     /// Handles a click on the photo while a picker is active.
     func pick(at p: CGPoint) {
-        guard let loaded = loaded else { pickMode = .none; return }
+        guard let loaded = loaded else { return }
         let mode = pickMode
-        pickMode = .none
         let s = settings
         let ctx = loaded.context
         let proxy = loaded.proxy
@@ -657,8 +752,71 @@ final class AppModel: ObservableObject {
 
     func setRating(_ value: Int, for url: URL? = nil) {
         guard let url = url ?? selected else { return }
-        let current = RatingStore.shared.rating(for: url)
-        RatingStore.shared.setRating(current == value && url == selected ? 0 : value, for: url)
+        PhotoMetaStore.shared.update(url) { $0.rating = min(5, max(0, value)) }
+        if filters.isActive { refilter() }
+        objectWillChange.send()
+    }
+
+    func setColorTag(_ tag: ColorTag, for url: URL? = nil) {
+        guard let url = url ?? selected else { return }
+        PhotoMetaStore.shared.update(url) { $0.colorTag = tag }
+        if filters.isActive { refilter() }
+        objectWillChange.send()
+    }
+
+    func addKeyword(_ word: String, for url: URL? = nil) {
+        let w = word.trimmingCharacters(in: .whitespaces)
+        guard !w.isEmpty, let url = url ?? selected else { return }
+        PhotoMetaStore.shared.update(url) { if !$0.keywords.contains(w) { $0.keywords.append(w) } }
+        objectWillChange.send()
+    }
+
+    func removeKeyword(_ word: String, for url: URL? = nil) {
+        guard let url = url ?? selected else { return }
+        PhotoMetaStore.shared.update(url) { $0.keywords.removeAll { $0 == word } }
+        if filters.isActive { refilter() }
+        objectWillChange.send()
+    }
+
+    /// Asks for a name and creates an album, optionally with the current photo in it.
+    func newAlbum(addingCurrent: Bool) {
+        let alert = NSAlert()
+        alert.messageText = "New Album"
+        alert.informativeText = "Name of the album:"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = "Album \(LibraryStore.shared.albums.count + 1)"
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Create")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        let name = field.stringValue.trimmingCharacters(in: .whitespaces)
+        let album = LibraryStore.shared.createAlbum(named: name.isEmpty ? "Album" : name)
+        if addingCurrent, let url = selected { LibraryStore.shared.add([url], to: album.id) }
+    }
+
+    func renameAlbum(_ album: Album) {
+        let alert = NSAlert()
+        alert.messageText = "Rename Album"
+        let field = NSTextField(frame: NSRect(x: 0, y: 0, width: 240, height: 24))
+        field.stringValue = album.name
+        alert.accessoryView = field
+        alert.addButton(withTitle: "Rename")
+        alert.addButton(withTitle: "Cancel")
+        alert.window.initialFirstResponder = field
+        guard alert.runModal() == .alertFirstButtonReturn else { return }
+        LibraryStore.shared.rename(album.id, to: field.stringValue)
+    }
+
+    func addFolderToLibrary() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = false
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = true
+        panel.prompt = "Add"
+        guard panel.runModal() == .OK else { return }
+        for url in panel.urls { LibraryStore.shared.addFolder(url) }
+        if let first = panel.urls.first { setFolder(first, select: nil) }
     }
 
     // MARK: - Export
