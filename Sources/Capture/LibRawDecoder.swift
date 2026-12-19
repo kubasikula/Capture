@@ -1,0 +1,86 @@
+import Foundation
+import CoreImage
+import CoreGraphics
+
+/// RAW decoding with LibRaw (open source). Used when Apple's RAW engine
+/// cannot read a file, for example compressed RAF from some Fujifilm bodies.
+enum LibRawDecoder {
+    enum DecodeError: LocalizedError {
+        case failed(String)
+        var errorDescription: String? {
+            if case .failed(let s) = self { return s }
+            return nil
+        }
+    }
+
+    // LibRaw is built without thread support, so only one decode at a time.
+    private static let lock = NSLock()
+
+    static func decode(url: URL) throws -> CIImage {
+        lock.lock()
+        defer { lock.unlock() }
+
+        guard let raw = libraw_init(0) else { throw DecodeError.failed("LibRaw could not start.") }
+        defer { libraw_close(raw) }
+
+        var rc = libraw_open_file(raw, url.path)
+        guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+
+        raw.pointee.params.use_camera_wb = 1
+        raw.pointee.params.output_bps = 16
+        raw.pointee.params.output_color = 1   // sRGB primaries
+        raw.pointee.params.no_auto_bright = 0
+        raw.pointee.params.highlight = 0      // clip highlights
+
+        rc = libraw_unpack(raw)
+        guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+        rc = libraw_dcraw_process(raw)
+        guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+
+        var err: Int32 = 0
+        guard let processed = libraw_dcraw_make_mem_image(raw, &err) else {
+            throw DecodeError.failed(message(err))
+        }
+        defer { libraw_dcraw_clear_mem(processed) }
+
+        let width = Int(processed.pointee.width)
+        let height = Int(processed.pointee.height)
+        let colors = Int(processed.pointee.colors)
+        let bits = Int(processed.pointee.bits)
+        guard colors == 3, bits == 16, width > 0, height > 0 else {
+            throw DecodeError.failed("Unexpected LibRaw output (\(colors) colors, \(bits) bits).")
+        }
+
+        let byteCount = Int(processed.pointee.data_size)
+        let offset = MemoryLayout<libraw_processed_image_t>.offset(of: \libraw_processed_image_t.data) ?? 16
+        let base = UnsafeRawPointer(processed).advanced(by: offset)
+        let data = Data(bytes: base, count: byteCount)
+
+        guard let provider = CGDataProvider(data: data as CFData),
+              let space = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = CGImage(
+                width: width,
+                height: height,
+                bitsPerComponent: 16,
+                bitsPerPixel: 48,
+                bytesPerRow: width * 6,
+                space: space,
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
+                provider: provider,
+                decode: nil,
+                shouldInterpolate: true,
+                intent: .defaultIntent
+              )
+        else {
+            throw DecodeError.failed("Could not build the image from LibRaw output.")
+        }
+        return CIImage(cgImage: cg)
+    }
+
+    private static func message(_ code: Int32) -> String {
+        if let c = libraw_strerror(code) {
+            return String(cString: c)
+        }
+        return "LibRaw error \(code)"
+    }
+}

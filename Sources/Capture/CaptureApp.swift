@@ -1,0 +1,91 @@
+import SwiftUI
+import AppKit
+
+final class AppDelegate: NSObject, NSApplicationDelegate {
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        // Started from a plain executable, make sure we behave like a normal app.
+        NSApp.setActivationPolicy(.regular)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+
+    func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { true }
+}
+
+@main
+struct CaptureApp: App {
+    @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
+    @StateObject private var model = AppModel()
+
+    var body: some Scene {
+        WindowGroup("Capture") {
+            ContentView()
+                .environmentObject(model)
+                .frame(minWidth: 1000, minHeight: 640)
+                .preferredColorScheme(.dark)
+                .onReceive(NotificationCenter.default.publisher(for: NSApplication.willTerminateNotification)) { _ in
+                    model.flushSave()
+                }
+                .onOpenURL { url in
+                    if url.isFileURL, ImageLoader.isSupported(url) {
+                        model.setFolder(url.deletingLastPathComponent(), select: url)
+                    }
+                }
+        }
+        .commands {
+            CommandGroup(replacing: .newItem) {
+                Button("Open…") { model.showOpenPanel() }
+                    .keyboardShortcut("o", modifiers: .command)
+            }
+            CommandGroup(after: .newItem) {
+                Button("Export…") { model.showExport = true }
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(!model.hasImage)
+            }
+            CommandGroup(replacing: .undoRedo) {
+                Button("Undo Adjustment") { model.undo() }
+                    .keyboardShortcut("z", modifiers: .command)
+                    .disabled(!model.canUndo)
+                Button("Redo Adjustment") { model.redo() }
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+                    .disabled(!model.canRedo)
+            }
+            CommandMenu("Adjust") {
+                Button("Copy Adjustments") { model.copySettings() }
+                    .keyboardShortcut("c", modifiers: [.command, .shift])
+                    .disabled(!model.hasImage)
+                Button("Paste Adjustments") { model.pasteSettings() }
+                    .keyboardShortcut("v", modifiers: [.command, .shift])
+                    .disabled(!model.canPaste)
+                Divider()
+                Button("Rotate Left") { model.rotate(clockwise: false) }
+                    .keyboardShortcut("[", modifiers: .command)
+                    .disabled(!model.hasImage)
+                Button("Rotate Right") { model.rotate(clockwise: true) }
+                    .keyboardShortcut("]", modifiers: .command)
+                    .disabled(!model.hasImage)
+                Button("Crop") { model.cropMode.toggle() }
+                    .keyboardShortcut("k", modifiers: .command)
+                    .disabled(!model.hasImage)
+                Divider()
+                Button("Reset All Adjustments") { model.resetAll() }
+                    .keyboardShortcut("r", modifiers: [.command, .shift])
+                    .disabled(!model.hasImage)
+            }
+            CommandMenu("Photo") {
+                Button("Previous Photo") { model.selectNext(-1) }
+                    .keyboardShortcut(.leftArrow, modifiers: .command)
+                Button("Next Photo") { model.selectNext(1) }
+                    .keyboardShortcut(.rightArrow, modifiers: .command)
+                Divider()
+                Button("Show Before / After") {
+                    model.compareMode = model.compareMode == .after ? .before : .after
+                }
+                .keyboardShortcut("y", modifiers: .command)
+                Button("Split Before / After") {
+                    model.compareMode = model.compareMode == .split ? .after : .split
+                }
+                .keyboardShortcut("y", modifiers: [.command, .shift])
+            }
+        }
+    }
+}

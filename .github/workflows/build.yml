@@ -1,0 +1,54 @@
+name: Build
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    # Intel runner: the app targets Intel Macs with macOS 12 (Monterey).
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache LibRaw
+        uses: actions/cache@v5
+        with:
+          path: build/LibRaw-0.21.4-x86_64
+          key: libraw-0.21.4-x86_64-v1
+
+      - name: Build Capture.app
+        env:
+          VERSION: 0.1.${{ github.run_number }}
+          BUILD_NUMBER: ${{ github.run_number }}
+        run: ./scripts/build.sh
+
+      - name: Check binary
+        run: |
+          file dist/Capture.app/Contents/MacOS/Capture
+          otool -l dist/Capture.app/Contents/MacOS/Capture | grep -A4 LC_BUILD_VERSION | head -8
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v6
+        with:
+          name: Capture-0.1.${{ github.run_number }}
+          path: dist/Capture.zip
+
+      - name: Publish release
+        if: github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "v0.1.${{ github.run_number }}" dist/Capture.zip \
+            --target "${{ github.sha }}" \
+            --title "Capture 0.1.${{ github.run_number }}" \
+            --notes "Download Capture.zip, unzip it, move Capture.app to Applications, then right-click it and choose Open the first time."
