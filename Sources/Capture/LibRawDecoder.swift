@@ -13,15 +13,15 @@ enum LibRawDecoder {
         }
     }
 
-    // LibRaw is built without thread support, so only one decode at a time.
-    private static let lock = NSLock()
+    // The thread-safe LibRaw build allows parallel decodes; a few at a time keeps memory in check.
+    private static let slots = DispatchSemaphore(value: 3)
 
     /// Decodes a RAW file. With `preview` it trades quality for speed:
     /// half resolution for Bayer sensors, single-pass demosaic for X-Trans.
     /// Returns the image and the full sensor size.
     static func decode(url: URL, preview: Bool) throws -> (CIImage, CGSize) {
-        lock.lock()
-        defer { lock.unlock() }
+        slots.wait()
+        defer { slots.signal() }
 
         guard let raw = libraw_init(0) else { throw DecodeError.failed("LibRaw could not start.") }
         defer { libraw_close(raw) }
@@ -90,8 +90,6 @@ enum LibRawDecoder {
 
     /// The embedded JPEG preview, if the file has one.
     static func embeddedThumbnail(url: URL) -> Data? {
-        lock.lock()
-        defer { lock.unlock() }
         guard let raw = libraw_init(0) else { return nil }
         defer { libraw_close(raw) }
         guard libraw_open_file(raw, url.path) == 0, libraw_unpack_thumb(raw) == 0 else { return nil }
@@ -105,9 +103,6 @@ enum LibRawDecoder {
 
     /// Reads camera settings without decoding the image.
     static func fillShotInfo(_ info: inout ShotInfo, url: URL) {
-        // Never wait for a running decode just for the info line.
-        guard lock.try() else { return }
-        defer { lock.unlock() }
         guard let raw = libraw_init(0) else { return }
         defer { libraw_close(raw) }
         guard libraw_open_file(raw, url.path) == 0 else { return }

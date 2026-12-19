@@ -24,7 +24,7 @@ jobs:
         uses: actions/cache@v5
         with:
           path: build/LibRaw-0.21.4-x86_64
-          key: libraw-0.21.4-x86_64-v1
+          key: libraw-0.21.4-x86_64-v2-mt
 
       - name: Build Capture.app
         env:

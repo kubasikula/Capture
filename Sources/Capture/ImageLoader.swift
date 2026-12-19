@@ -28,6 +28,8 @@ struct LoadedImage {
     let context: RenderContext
     let makeFull: () throws -> CIImage
     var fromCache = false
+    /// Decoded quickly at lower quality; a full-quality preview follows.
+    var isDraft = false
 }
 
 enum ImageLoader {
@@ -50,8 +52,12 @@ enum ImageLoader {
     }
 
     /// Decodes a photo at preview size. Tries the preferred RAW engine first and falls back to the other.
-    static func load(url: URL, preferred: RawEngine, storeNow: Bool = false) throws -> LoadedImage {
+    static func load(url: URL, preferred: RawEngine, storeNow: Bool = false, draft: Bool = false) throws -> LoadedImage {
         if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+        if draft, preferred == .apple, isRaw(url), var quick = try? decodeApple(url: url, draft: true) {
+            quick.isDraft = true
+            return quick
+        }
         let image = try decode(url: url, preferred: preferred)
         if storeNow {
             ProxyCache.store(image, preferred: preferred)
@@ -91,20 +97,7 @@ enum ImageLoader {
             for engine in order {
                 switch engine {
                 case .apple:
-                    if let decoded = decodeWithApple(url: url, maxSide: maxSide) {
-                        let (preview, native, kelvin, tint) = decoded
-                        let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
-                        let ctx = RenderContext(asShotKelvin: kelvin, asShotTint: tint,
-                                                autoHaze: Renderer.shared.estimateHaze(proxy),
-                                                fullLongSide: Double(max(native.width, native.height)))
-                        return LoadedImage(url: url, proxy: proxy, engine: RawEngine.apple.rawValue,
-                                           pixelSize: native, context: ctx) {
-                            guard let full = decodeWithApple(url: url, maxSide: nil)?.image else {
-                                throw LoadError.unreadable("Apple RAW could not decode this file.")
-                            }
-                            return toOrigin(full)
-                        }
-                    }
+                    if let image = try? decodeApple(url: url, draft: false) { return image }
                     errors.append("Apple RAW could not decode this file.")
                 case .libraw:
                     do {
@@ -141,9 +134,26 @@ enum ImageLoader {
     }
 
     /// Apple's RAW engine. With `maxSide` it decodes at reduced resolution, which is much faster.
-    private static func decodeWithApple(url: URL, maxSide: CGFloat?)
+    /// Apple RAW at preview size. Draft mode is several times faster but a little softer.
+    private static func decodeApple(url: URL, draft: Bool) throws -> LoadedImage {
+        let maxSide = proxyMaxSide
+        guard let decoded = decodeWithApple(url: url, maxSide: maxSide, draft: draft) else {
+            throw LoadError.unreadable("Apple RAW could not decode this file.")
+        }
+        let (preview, native, kelvin, tint) = decoded
+        let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
+        let ctx = RenderContext(asShotKelvin: kelvin, asShotTint: tint,
+                                autoHaze: Renderer.shared.estimateHaze(proxy),
+                                fullLongSide: Double(max(native.width, native.height)))
+        return LoadedImage(url: url, proxy: proxy, engine: RawEngine.apple.rawValue,
+                           pixelSize: native, context: ctx,
+                           makeFull: fullDecoder(url: url, engine: RawEngine.apple.rawValue))
+    }
+
+    private static func decodeWithApple(url: URL, maxSide: CGFloat?, draft: Bool = false)
         -> (image: CIImage, size: CGSize, kelvin: Double, tint: Double)? {
         guard let filter = CIRAWFilter(imageURL: url) else { return nil }
+        if draft { filter.isDraftModeEnabled = true }
         let native = filter.nativeSize
         if let maxSide = maxSide, native.width > 0, native.height > 0 {
             let scale = min(1, maxSide / max(native.width, native.height))

@@ -127,7 +127,7 @@ final class AppModel: ObservableObject {
 
     // Rendering
     private let renderQueue = DispatchQueue(label: "capture.render", qos: .userInteractive)
-    private let loadQueue = DispatchQueue(label: "capture.load", qos: .userInitiated)
+    private let loadQueue = DispatchQueue(label: "capture.load", qos: .userInitiated, attributes: .concurrent)
     private let previewQueue = DispatchQueue(label: "capture.preview", qos: .userInteractive)
     private let prefetchQueue = DispatchQueue(label: "capture.prefetch", qos: .utility)
     private let exportQueue = DispatchQueue(label: "capture.export", qos: .userInitiated)
@@ -160,13 +160,14 @@ final class AppModel: ObservableObject {
     @Published var selectedSpotID: UUID?
     /// How the current photo was opened, for the Settings panel.
     @Published var lastOpenInfo = ""
+    @Published var isUpgrading = false
     private var openStarted = Date()
     private var renderedSaveWork: DispatchWorkItem?
     /// Background preview building for the whole folder.
     @Published var buildDone = 0
     @Published var buildTotal = 0
     private var buildGeneration = 0
-    private let buildQueue = DispatchQueue(label: "capture.build", qos: .utility)
+    private let buildQueue = DispatchQueue(label: "capture.build", qos: .background)
     private var enteredFullScreenForView = false
 
     init() {
@@ -359,7 +360,7 @@ final class AppModel: ObservableObject {
                     DispatchQueue.main.sync {
                         guard let self = self else { stop = true; return }
                         stop = self.buildGeneration != gen || self.rawEngine != engine
-                        busy = self.isLoading || !self.prefetching.isEmpty
+                        busy = self.isLoading || !self.prefetching.isEmpty || self.isUpgrading || self.isLoadingDetail
                         skip = self.cache[url] != nil
                     }
                     if stop { return }
@@ -463,19 +464,19 @@ final class AppModel: ObservableObject {
             }
         }
         // 2. Decode the RAW at preview size, unless a background prefetch is already doing it.
-        if prefetching.contains(url) { return }
         let engine = rawEngine
+        if prefetching.contains(url) && !ProxyCache.contains(url, preferred: engine) { return }
         loadQueue.async { [weak self] in
             guard let self = self, self.isCurrentLoad(token) else { return }
-            let result = Result { try ImageLoader.load(url: url, preferred: engine) }
+            let result = Result { try ImageLoader.load(url: url, preferred: engine, draft: true) }
             DispatchQueue.main.async {
-                if case .success(let image) = result { self.store(image) }
+                if case .success(let image) = result, !image.isDraft { self.store(image) }
                 guard token == self.loadToken else { return }
                 self.isLoading = false
                 switch result {
                 case .success(let image):
                     self.apply(image, shotInfo: self.shotInfoCache[url] ?? self.shotInfo)
-                    self.prefetchNeighbors()
+                    if image.isDraft { self.upgradeDraft(url, engine: engine) } else { self.prefetchNeighbors() }
                 case .failure(let error):
                     self.clearImage()
                     self.errorMessage = "Could not open \(url.lastPathComponent).\n\(error.localizedDescription)"
@@ -492,7 +493,8 @@ final class AppModel: ObservableObject {
 
     private func apply(_ image: LoadedImage, shotInfo info: ShotInfo) {
         let secs = Date().timeIntervalSince(openStarted)
-        lastOpenInfo = String(format: "%@ in %.1f s (%@)", image.fromCache ? "Opened from saved preview" : "Decoded RAW",
+        lastOpenInfo = String(format: "%@ in %.1f s (%@)",
+                              image.fromCache ? "Opened from saved preview" : (image.isDraft ? "Quick RAW preview" : "Decoded RAW"),
                               secs, image.engine)
         loaded = image
         engineName = image.engine
@@ -505,6 +507,26 @@ final class AppModel: ObservableObject {
         suppressHistory = false
         saveWork?.cancel()
         scheduleRender()
+    }
+
+    /// Replaces a quick draft preview with the full-quality one, keeping edits and undo.
+    private func upgradeDraft(_ url: URL, engine: RawEngine) {
+        DispatchQueue.main.async { self.isUpgrading = true }
+        loadQueue.async { [weak self] in
+            let image = try? ImageLoader.load(url: url, preferred: engine, storeNow: true)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                self.isUpgrading = false
+                if let image = image, !image.isDraft, engine == self.rawEngine {
+                    self.store(image)
+                    if self.selected == url, self.loaded?.isDraft == true {
+                        self.loaded = image
+                        self.scheduleRender()
+                    }
+                }
+                if self.selected == url { self.prefetchNeighbors() }
+            }
+        }
     }
 
     // MARK: - Cache and prefetch
@@ -757,6 +779,11 @@ final class AppModel: ObservableObject {
 
     private func renderFocus() {
         guard let loaded = loaded, let p = focusPoint else { return }
+        // Don't start the slow full-resolution decode while the photo itself is still loading.
+        if fullImage?.url != loaded.url && (isLoading || isUpgrading) {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in self?.renderFocus() }
+            return
+        }
         let s = settings
         let backing = NSScreen.main?.backingScaleFactor ?? 1
         let px = CGSize(width: Self.focusSize.width * backing, height: Self.focusSize.height * backing)

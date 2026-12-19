@@ -16,10 +16,10 @@ LIBRAW="$BUILD/LibRaw-$LIBRAW_VERSION-$ARCH"
 mkdir -p "$BUILD" "$DIST"
 
 echo "==> LibRaw $LIBRAW_VERSION ($ARCH)"
-if [ ! -f "$LIBRAW/lib/libraw.a" ]; then
+if [ ! -f "$LIBRAW/lib/libraw_r.a" ]; then
   rm -rf "$LIBRAW"
   git clone --quiet --depth 1 --branch "$LIBRAW_VERSION" https://github.com/LibRaw/LibRaw.git "$LIBRAW"
-  make -C "$LIBRAW" -f Makefile.dist -j"$(sysctl -n hw.ncpu)" lib/libraw.a \
+  make -C "$LIBRAW" -f Makefile.dist -j"$(sysctl -n hw.ncpu)" lib/libraw_r.a \
     CC=clang CXX=clang++ \
     CFLAGS="-O3 -I. -w -DUSE_ZLIB -arch $ARCH -mmacosx-version-min=$MIN_MACOS" > "$BUILD/libraw.log" 2>&1 \
     || { tail -50 "$BUILD/libraw.log"; exit 1; }
@@ -38,7 +38,7 @@ xcrun swiftc -O -whole-module-optimization \
   -module-name Capture \
   -import-objc-header "$ROOT/Support/Capture-Bridging-Header.h" \
   -I "$LIBRAW" \
-  -L "$LIBRAW/lib" -lraw -lc++ -lz \
+  -L "$LIBRAW/lib" -lraw_r -lc++ -lz \
   -o "$APP/Contents/MacOS/Capture" \
   "$ROOT"/Sources/Capture/*.swift
 
