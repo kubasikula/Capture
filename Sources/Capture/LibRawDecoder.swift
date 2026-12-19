@@ -69,10 +69,21 @@ enum LibRawDecoder {
             throw DecodeError.failed("Unexpected LibRaw output (\(colors) colors, \(bits) bits).")
         }
 
-        let byteCount = Int(processed.pointee.data_size)
         let offset = MemoryLayout<libraw_processed_image_t>.offset(of: \libraw_processed_image_t.data) ?? 16
-        let base = UnsafeRawPointer(processed).advanced(by: offset)
-        let data = Data(bytes: base, count: byteCount)
+        let base = UnsafeRawPointer(processed).advanced(by: offset).assumingMemoryBound(to: UInt16.self)
+        // Pad RGB to RGBA: Core Image takes 4-channel 16-bit directly but converts
+        // 3-channel images slowly (measured ~1.5 s for a GFX 50R preview).
+        let pixels = width * height
+        var data = Data(count: pixels * 8)
+        data.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) in
+            let d = buf.bindMemory(to: UInt16.self)
+            var si = 0, di = 0
+            for _ in 0..<pixels {
+                d[di] = base[si]; d[di + 1] = base[si + 1]; d[di + 2] = base[si + 2]; d[di + 3] = 0xFFFF
+                si += 3; di += 4
+            }
+        }
+        trace?("libraw pack RGBA")
 
         guard let provider = CGDataProvider(data: data as CFData),
               let space = CGColorSpace(name: CGColorSpace.sRGB),
@@ -80,10 +91,10 @@ enum LibRawDecoder {
                 width: width,
                 height: height,
                 bitsPerComponent: 16,
-                bitsPerPixel: 48,
-                bytesPerRow: width * 6,
+                bitsPerPixel: 64,
+                bytesPerRow: width * 8,
                 space: space,
-                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
+                bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue | CGBitmapInfo.byteOrder16Little.rawValue),
                 provider: provider,
                 decode: nil,
                 shouldInterpolate: true,
