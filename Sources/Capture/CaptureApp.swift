@@ -17,6 +17,10 @@ struct CaptureApp: App {
     @StateObject private var model = AppModel()
     @AppStorage("viewerBackground") private var viewerBackground: ViewerBackground = .darkest
 
+    init() {
+        Bench.runIfRequested()
+    }
+
     var body: some Scene {
         WindowGroup("Capture") {
             ContentView()

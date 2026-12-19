@@ -1,0 +1,37 @@
+name: Benchmark
+
+on:
+  workflow_dispatch:
+    inputs:
+      sample_url:
+        description: RAW file to time
+        default: https://old.imaging-resource.com/PRODS/fuji-gfx-50r/FULLRES/Y-JG-GFX50R-0623.RAF
+
+jobs:
+  bench:
+    runs-on: macos-15-intel
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+
+      - name: Cache LibRaw
+        uses: actions/cache@v5
+        with:
+          path: build/LibRaw-0.21.4-x86_64
+          key: libraw-0.21.4-x86_64-v2-mt
+
+      - name: Build Capture.app
+        env:
+          VERSION: 0.0.0
+          BUILD_NUMBER: 0
+        run: ./scripts/build.sh
+
+      - name: Download sample
+        run: curl -fsSL -A "Mozilla/5.0" -o sample.raf "${{ inputs.sample_url }}" && ls -l sample.raf
+
+      - name: Run benchmark (twice: cold and warm)
+        run: |
+          sysctl -n machdep.cpu.brand_string
+          dist/Capture.app/Contents/MacOS/Capture --bench "$PWD/sample.raf"
+          echo "---- second run ----"
+          dist/Capture.app/Contents/MacOS/Capture --bench "$PWD/sample.raf"

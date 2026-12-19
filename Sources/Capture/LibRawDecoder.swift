@@ -15,6 +15,8 @@ enum LibRawDecoder {
 
     // The thread-safe LibRaw build allows parallel decodes; a few at a time keeps memory in check.
     private static let slots = DispatchSemaphore(value: 3)
+    /// Set by the benchmark to time each LibRaw step.
+    static var trace: ((String) -> Void)?
 
     /// Decodes a RAW file. With `preview` it trades quality for speed:
     /// half resolution for Bayer sensors, single-pass demosaic for X-Trans.
@@ -26,8 +28,10 @@ enum LibRawDecoder {
         guard let raw = libraw_init(0) else { throw DecodeError.failed("LibRaw could not start.") }
         defer { libraw_close(raw) }
 
+        trace?("libraw init")
         var rc = libraw_open_file(raw, url.path)
         guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+        trace?("libraw open_file")
 
         raw.pointee.params.use_camera_wb = 1
         raw.pointee.params.output_bps = 16
@@ -45,14 +49,17 @@ enum LibRawDecoder {
 
         rc = libraw_unpack(raw)
         guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+        trace?("libraw unpack")
         rc = libraw_dcraw_process(raw)
         guard rc == 0 else { throw DecodeError.failed(message(rc)) }
+        trace?("libraw dcraw_process")
 
         var err: Int32 = 0
         guard let processed = libraw_dcraw_make_mem_image(raw, &err) else {
             throw DecodeError.failed(message(err))
         }
         defer { libraw_dcraw_clear_mem(processed) }
+        trace?("libraw make_mem_image")
 
         let width = Int(processed.pointee.width)
         let height = Int(processed.pointee.height)

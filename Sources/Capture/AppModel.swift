@@ -141,7 +141,7 @@ final class AppModel: ObservableObject {
     private let renderQueue = DispatchQueue(label: "capture.render", qos: .userInteractive)
     private let loadQueue = DispatchQueue(label: "capture.load", qos: .userInitiated, attributes: .concurrent)
     private let previewQueue = DispatchQueue(label: "capture.preview", qos: .userInteractive)
-    private let prefetchQueue = DispatchQueue(label: "capture.prefetch", qos: .utility)
+    private let prefetchQueue = DispatchQueue(label: "capture.prefetch", qos: .utility, attributes: .concurrent)
     private let exportQueue = DispatchQueue(label: "capture.export", qos: .userInitiated)
     private let generationLock = NSLock()
     private var generation = 0
@@ -175,6 +175,12 @@ final class AppModel: ObservableObject {
     @Published var isUpgrading = false
     @Published var caStatus = ""
     private var openStarted = Date()
+    private var openTiming = ""
+    private func openStartedAt(_ token: Int) -> Date {
+        var d = Date()
+        DispatchQueue.main.sync { d = self.openStarted }
+        return d
+    }
     private var renderedSaveWork: DispatchWorkItem?
     /// Background preview building for the whole folder.
     @Published var buildDone = 0
@@ -451,6 +457,7 @@ final class AppModel: ObservableObject {
         loadToken += 1
         let token = loadToken
         openStarted = Date()
+        openTiming = "via background preparation"
         focusImage = nil
         caStatus = ""
 
@@ -484,11 +491,14 @@ final class AppModel: ObservableObject {
         }
         // 2. Decode the RAW at preview size, unless a background prefetch is already doing it.
         let engine = rawEngine
-        if prefetching.contains(url) && !ProxyCache.contains(url, preferred: engine) { return }
         loadQueue.async { [weak self] in
             guard let self = self, self.isCurrentLoad(token) else { return }
+            let waited = Date().timeIntervalSince(self.openStartedAt(token))
+            let t0 = Date()
             let result = Result { try ImageLoader.load(url: url, preferred: engine, draft: true) }
+            let took = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
+                self.openTiming = String(format: "queue %.1f s, read/decode %.1f s", waited, took)
                 if case .success(let image) = result, !image.isDraft { self.store(image) }
                 guard token == self.loadToken else { return }
                 self.isLoading = false
@@ -512,9 +522,9 @@ final class AppModel: ObservableObject {
 
     private func apply(_ image: LoadedImage, shotInfo info: ShotInfo) {
         let secs = Date().timeIntervalSince(openStarted)
-        lastOpenInfo = String(format: "%@ in %.1f s (%@)",
+        lastOpenInfo = String(format: "%@ in %.1f s (%@)\n%@",
                               image.fromCache ? "Opened from saved preview" : (image.isDraft ? "Quick RAW preview" : "Decoded RAW"),
-                              secs, image.engine)
+                              secs, image.engine, openTiming)
         loaded = image
         engineName = image.engine
         pixelSize = image.pixelSize

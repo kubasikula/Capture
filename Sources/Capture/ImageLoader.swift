@@ -52,8 +52,48 @@ enum ImageLoader {
     }
 
     /// Decodes a photo at preview size. Tries the preferred RAW engine first and falls back to the other.
+    // One decode per photo at a time: a second request for the same photo waits for the first
+    // and reuses its result instead of decoding again (or queuing behind other photos).
+    private static let inFlightLock = NSLock()
+    private static var fileLocks: [String: NSLock] = [:]
+    private static var recent: [(key: String, image: LoadedImage)] = []
+
+    private static func fileLock(_ key: String) -> NSLock {
+        inFlightLock.lock(); defer { inFlightLock.unlock() }
+        if let l = fileLocks[key] { return l }
+        let l = NSLock()
+        fileLocks[key] = l
+        return l
+    }
+
+    private static func remembered(_ key: String) -> LoadedImage? {
+        inFlightLock.lock(); defer { inFlightLock.unlock() }
+        return recent.first { $0.key == key }?.image
+    }
+
+    private static func remember(_ key: String, _ image: LoadedImage) {
+        inFlightLock.lock(); defer { inFlightLock.unlock() }
+        recent.removeAll { $0.key == key }
+        recent.append((key, image))
+        if recent.count > 4 { recent.removeFirst() }
+    }
+
     static func load(url: URL, preferred: RawEngine, storeNow: Bool = false, draft: Bool = false) throws -> LoadedImage {
+        let key = url.path + "|" + preferred.rawValue
+        if let image = remembered(key) { return image }
         if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+        let lock = fileLock(key)
+        lock.lock()
+        defer { lock.unlock() }
+        // Someone else may have finished this photo while we waited.
+        if let image = remembered(key) { return image }
+        if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+        let image = try loadUncached(url: url, preferred: preferred, storeNow: storeNow, draft: draft)
+        if !image.isDraft { remember(key, image) }
+        return image
+    }
+
+    private static func loadUncached(url: URL, preferred: RawEngine, storeNow: Bool, draft: Bool) throws -> LoadedImage {
         if draft, preferred == .apple, isRaw(url), var quick = try? decodeApple(url: url, draft: true) {
             quick.isDraft = true
             return quick
