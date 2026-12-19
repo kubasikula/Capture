@@ -47,6 +47,7 @@ struct ViewerView: View {
     @State private var lastClick: Date?
     @State private var pinchStart: CGFloat?
     @State private var showZoomFlash = false
+    @AppStorage("gridShow") private var gridShow = false
     @State private var zoomFlashToken = 0
 
     private var backing: CGFloat { NSScreen.main?.backingScaleFactor ?? 1 }
@@ -111,6 +112,9 @@ struct ViewerView: View {
                             CropOverlay(imageRect: rect, imagePixelSize: size)
                         } else if model.compareMode == .split, model.beforeImage != nil {
                             SplitHandle(imageRect: rect)
+                        }
+                        if gridShow && !model.cropMode {
+                            GridLines(rect: rect)
                         }
                         DetailRequester(request: detailRequest(rect: rect, view: geo.size, proxySize: size))
                         RegionReporter(region: visibleRegion(rect: rect, view: geo.size))

@@ -59,6 +59,8 @@ struct CropOverlay: View {
     let imagePixelSize: CGSize
 
     @State private var dragStart: NormalizedRect?
+    @AppStorage("cropShowGrid") private var showGrid = true
+    @AppStorage("gridFollowCrop") private var followCrop = true
 
     private var crop: NormalizedRect { model.settings.crop }
 
@@ -82,17 +84,16 @@ struct CropOverlay: View {
             .fill(Color.black.opacity(0.6), style: FillStyle(eoFill: true))
             .allowsHitTesting(false)
 
-            // Rule of thirds.
-            Path { p in
-                for i in 1...2 {
-                    let x = r.minX + r.width * CGFloat(i) / 3
-                    let y = r.minY + r.height * CGFloat(i) / 3
-                    p.move(to: CGPoint(x: x, y: r.minY)); p.addLine(to: CGPoint(x: x, y: r.maxY))
-                    p.move(to: CGPoint(x: r.minX, y: y)); p.addLine(to: CGPoint(x: r.maxX, y: y))
-                }
+            if showGrid {
+                GridLines(rect: followCrop ? r : imageRect)
             }
-            .stroke(Color.white.opacity(0.35), lineWidth: 0.5)
-            .allowsHitTesting(false)
+
+            Text("Drag the corners · Enter crops the photo · Esc cancels")
+                .font(.caption)
+                .padding(.horizontal, 10).padding(.vertical, 5)
+                .background(.ultraThinMaterial, in: Capsule())
+                .position(x: imageRect.midX, y: imageRect.minY + 20)
+                .allowsHitTesting(false)
 
             // Move area.
             Rectangle()

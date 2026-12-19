@@ -334,6 +334,23 @@ struct EditSettings: Codable, Equatable {
     var moirePattern: Double = 8    // 1...30, pattern size
     var spots: [Spot] = []
 
+    // Lens
+    var distortion: Double = 0          // -100...100
+    var hideDistorted = true
+    var lightFalloff: Double = 0        // -100...100, brightens (or darkens) the corners
+    var sharpnessFalloff: Double = 0    // 0...100, sharpens toward the corners
+    var caEnabled = false
+    var caRed: Double = 0               // -100...100, red/cyan fringes
+    var caBlue: Double = 0              // -100...100, blue/yellow fringes
+    var diffraction = false
+    var defringe: Double = 0            // 0...100, purple fringing
+    // Keystone
+    var keystoneV: Double = 0           // -100...100
+    var keystoneH: Double = 0           // -100...100
+    var keystoneAmount: Double = 100    // 0...100
+    var keystoneAspect: Double = 0      // -100...100
+    var flip: FlipMode = .none
+
     // Geometry
     var rotationSteps: Int = 0      // quarter turns clockwise, 0...3
     var straighten: Double = 0      // degrees, -45...45
@@ -391,6 +408,20 @@ struct EditSettings: Codable, Equatable {
         moireAmount = v(.moireAmount, 0.0)
         moirePattern = v(.moirePattern, 8.0)
         spots = v(.spots, [Spot]())
+        distortion = v(.distortion, 0.0)
+        hideDistorted = v(.hideDistorted, true)
+        lightFalloff = v(.lightFalloff, 0.0)
+        sharpnessFalloff = v(.sharpnessFalloff, 0.0)
+        caEnabled = v(.caEnabled, false)
+        caRed = v(.caRed, 0.0)
+        caBlue = v(.caBlue, 0.0)
+        diffraction = v(.diffraction, false)
+        defringe = v(.defringe, 0.0)
+        keystoneV = v(.keystoneV, 0.0)
+        keystoneH = v(.keystoneH, 0.0)
+        keystoneAmount = v(.keystoneAmount, 100.0)
+        keystoneAspect = v(.keystoneAspect, 0.0)
+        flip = v(.flip, FlipMode.none)
         rotationSteps = v(.rotationSteps, 0)
         straighten = v(.straighten, 0.0)
         crop = v(.crop, NormalizedRect.full)
@@ -401,12 +432,26 @@ struct EditSettings: Codable, Equatable {
     var geometryOnly: EditSettings {
         var s = EditSettings()
         s.rotationSteps = rotationSteps
+        s.flip = flip
+        s.distortion = distortion
+        s.hideDistorted = hideDistorted
+        s.keystoneV = keystoneV
+        s.keystoneH = keystoneH
+        s.keystoneAmount = keystoneAmount
+        s.keystoneAspect = keystoneAspect
         s.straighten = straighten
         s.crop = crop
         return s
     }
 
     var isDefault: Bool { self == EditSettings() }
+}
+
+enum FlipMode: String, Codable, CaseIterable, Identifiable {
+    case none = "None"
+    case horizontal = "Horizontal"
+    case vertical = "Vertical"
+    var id: String { rawValue }
 }
 
 enum GrainType: String, Codable, CaseIterable, Identifiable {

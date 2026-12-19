@@ -49,11 +49,32 @@ enum Detail {
     }
     """)
 
+    /// Removes purple/magenta fringes along high-contrast edges.
+    private static let defringeKernel = CIColorKernel(source: """
+    kernel vec4 capDefringe(__sample o, __sample b, float amt) {
+        vec3 w = vec3(0.2126, 0.7152, 0.0722);
+        float y = dot(o.rgb, w);
+        float yb = dot(b.rgb, w);
+        float edge = smoothstep(0.01, 0.08, abs(y - yb) / max(0.05, yb + y));
+        float mx = max(max(o.r, o.b), 0.0001);
+        float purple = clamp((min(o.r * 1.2, o.b) - o.g) / mx * 3.0, 0.0, 1.0);
+        float k = clamp(amt * edge * purple, 0.0, 1.0);
+        return vec4(mix(o.rgb, vec3(y), k), o.a);
+    }
+    """)
+
     // MARK: - Detail stage
 
     static func apply(_ s: EditSettings, _ input: CIImage, pxScale: CGFloat) -> CIImage {
         let extent = input.extent
         var img = input
+
+        if s.defringe > 0, let k = defringeKernel {
+            let blurred = img.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(1, 3 * pxScale)])
+                .cropped(to: extent)
+            img = k.apply(extent: extent, arguments: [img, blurred, s.defringe / 100 * 1.5]) ?? img
+        }
 
         if s.nrSinglePixel > 0, let k = singlePixelKernel {
             let median = img.clampedToExtent().applyingFilter("CIMedianFilter").cropped(to: extent)

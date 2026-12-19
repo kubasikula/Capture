@@ -1,7 +1,7 @@
 import SwiftUI
 import AppKit
 
-enum AdjustPage: String { case color, exposure, details }
+enum AdjustPage: String { case lens, color, exposure, details }
 
 struct AdjustmentsPanel: View {
     let page: AdjustPage
@@ -11,19 +11,29 @@ struct AdjustmentsPanel: View {
     @State private var sectionFrames: [String: CGRect] = [:]
     @State private var draggingID: String?
     @State private var dragOffset: CGFloat = 0
+    @State private var hoverTarget: String?
 
-    /// Drops a dragged section where its middle ended up.
-    private func finishDrag(_ id: String, _ dy: CGFloat) {
-        defer { draggingID = nil; dragOffset = 0 }
-        guard let frame = sectionFrames[id] else { return }
+    /// The section a dragged section would land on, given how far it was dragged.
+    private func dropTarget(_ id: String, _ dy: CGFloat) -> String? {
+        guard let frame = sectionFrames[id], abs(dy) > 8 else { return nil }
         let mid = frame.midY + dy
-        let ids = order.ids(for: page)
-        let others = ids.filter { $0 != id }.compactMap { o in sectionFrames[o].map { (o, $0) } }
-        guard !others.isEmpty else { return }
-        // Target: the section whose area contains the new middle, else the nearest one.
+        let others = order.ids(for: page).filter { $0 != id }.compactMap { o in sectionFrames[o].map { (o, $0) } }
+        guard !others.isEmpty else { return nil }
         let target = others.first { $0.1.minY <= mid && mid <= $0.1.maxY }
             ?? others.min { abs($0.1.midY - mid) < abs($1.1.midY - mid) }!
-        order.move(id, onto: target.0, in: page)
+        return target.0
+    }
+
+    /// Whether the dragged section goes below (true) or above (false) the target.
+    private func dropsBelow(_ target: String) -> Bool {
+        guard let d = draggingID else { return false }
+        let ids = order.ids(for: page)
+        return (ids.firstIndex(of: d) ?? 0) < (ids.firstIndex(of: target) ?? 0)
+    }
+
+    private func finishDrag(_ id: String, _ dy: CGFloat) {
+        defer { draggingID = nil; dragOffset = 0; hoverTarget = nil }
+        if let target = dropTarget(id, dy) { order.move(id, onto: target, in: page) }
     }
 
     var body: some View {
@@ -44,15 +54,30 @@ struct AdjustmentsPanel: View {
                         section(id)
                             .environment(\.panelReorder, PanelReorder(
                                 id: id, page: page, order: order,
-                                changed: { dy in draggingID = id; dragOffset = dy },
+                                changed: { dy in
+                                    draggingID = id
+                                    dragOffset = dy
+                                    hoverTarget = dropTarget(id, dy)
+                                },
                                 ended: { dy in finishDrag(id, dy) }))
                             .background(GeometryReader { g in
                                 Color.clear.preference(key: SectionFramesKey.self,
                                                        value: [id: g.frame(in: .named("sections"))])
                             })
+                            .overlay(alignment: hoverTarget == id && dropsBelow(id) ? .bottom : .top) {
+                                if hoverTarget == id {
+                                    // Where the dragged tool will be inserted.
+                                    RoundedRectangle(cornerRadius: 2)
+                                        .fill(Color.accentColor)
+                                        .frame(height: 4)
+                                        .offset(y: dropsBelow(id) ? 6 : -6)
+                                        .shadow(color: Color.accentColor.opacity(0.8), radius: 4)
+                                }
+                            }
+                            .opacity(draggingID == id ? 0.75 : 1)
                             .offset(y: draggingID == id ? dragOffset : 0)
                             .zIndex(draggingID == id ? 1 : 0)
-                            .shadow(color: .black.opacity(draggingID == id ? 0.5 : 0), radius: 8)
+                            .shadow(color: .black.opacity(draggingID == id ? 0.6 : 0), radius: 10)
                     }
                     infoBlock
                     HStack {
@@ -78,9 +103,10 @@ struct AdjustmentsPanel: View {
     // MARK: - Pages (sections can be reordered by dragging their title)
 
     static let defaultOrder: [AdjustPage: [String]] = [
+        .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
         .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
         .exposure: ["exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
-        .details: ["navigator", "focus", "sharpening", "noise", "grain", "spots", "moire", "crop", "settings"],
+        .details: ["navigator", "focus", "sharpening", "noise", "grain", "spots", "moire", "settings"],
     ]
 
     @ViewBuilder private func section(_ id: String) -> some View {
@@ -105,7 +131,12 @@ struct AdjustmentsPanel: View {
         case "grain": FilmGrainSection()
         case "spots": SpotRemovalSection()
         case "moire": MoireSection()
-        case "crop": cropSection
+        case "lensCorrection": LensCorrectionSection()
+        case "purple": PurpleFringingSection()
+        case "crop": CropSection()
+        case "rotation": RotationFlipSection()
+        case "keystone": KeystoneSection()
+        case "grid": GridSection()
         case "settings": settingsSection
         default: EmptyView()
         }
@@ -191,21 +222,6 @@ struct AdjustmentsPanel: View {
             AdjustSlider(title: "Amount", key: \.vignette)
             Picker("Method", selection: $model.settings.vignetteMethod) {
                 ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
-            }
-        }
-    }
-
-    private var cropSection: some View {
-        PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
-            Picker("Aspect", selection: $model.cropAspect) {
-                ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
-            }
-            AdjustSlider(title: "Straighten", key: \.straighten, range: -45...45, format: "%+.1f°")
-            HStack {
-                Button { model.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
-                Button { model.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
-                Spacer()
-                Button(model.cropMode ? "Done" : "Crop…") { model.cropMode.toggle() }
             }
         }
     }

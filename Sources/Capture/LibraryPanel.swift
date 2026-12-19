@@ -1,7 +1,7 @@
 import SwiftUI
 
 enum LeftTab: String, CaseIterable, Identifiable {
-    case library, color, exposure, details
+    case library, lens, color, exposure, details
     var id: String { rawValue }
 }
 
@@ -13,6 +13,7 @@ struct LeftPanel: View {
         VStack(spacing: 0) {
             HStack(spacing: 2) {
                 tabButton(.library, icon: "folder", filled: "folder.fill", help: "Library: albums, folders and filters")
+                tabButton(.lens, icon: "camera.aperture", filled: "camera.aperture", help: "Lens: lens correction, crop, rotation, keystone, grid")
                 tabButton(.color, icon: "paintpalette", filled: "paintpalette.fill", help: "Color: white balance, color editor, color balance, black & white")
                 tabButton(.exposure, icon: "sun.max", filled: "sun.max.fill", help: "Exposure: exposure, levels, curve, clarity, dehaze, vignetting")
                 tabButton(.details, icon: "magnifyingglass", filled: "magnifyingglass", help: "Details: sharpening, noise, crop")
@@ -24,6 +25,7 @@ struct LeftPanel: View {
             Divider()
             switch tab {
             case .library: LibraryPanel()
+            case .lens: AdjustmentsPanel(page: .lens)
             case .color: AdjustmentsPanel(page: .color)
             case .exposure: AdjustmentsPanel(page: .exposure)
             case .details: AdjustmentsPanel(page: .details)

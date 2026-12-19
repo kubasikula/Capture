@@ -69,7 +69,19 @@ final class AppModel: ObservableObject {
 
     // View state
     @Published var compareMode: CompareMode = .after { didSet { scheduleRender() } }
-    @Published var cropMode = false { didSet { scheduleRender() } }
+    @Published var cropMode = false {
+        didSet {
+            if cropMode && !oldValue { cropBeforeEdit = settings.crop }
+            scheduleRender()
+        }
+    }
+    private var cropBeforeEdit: NormalizedRect?
+
+    /// Leaves crop mode and puts the crop back as it was.
+    func cancelCrop() {
+        if let c = cropBeforeEdit { settings.crop = c }
+        cropMode = false
+    }
     @Published var splitPosition: CGFloat = 0.5
     @Published var cropAspect: CropAspect = .free {
         didSet { applyCropAspect() }
@@ -240,7 +252,12 @@ final class AppModel: ObservableObject {
         }
         guard !event.isARepeat || event.keyCode == 53 else { return false }
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
+        if event.keyCode == 36 || event.keyCode == 76 { // Return, Enter: confirm the crop
+            if cropMode { cropMode = false; return true }
+            return false
+        }
         if event.keyCode == 53 { // Esc
+            if cropMode { cancelCrop(); return true }
             if fullScreenView { setFullScreenView(false); return true }
             if pickMode != .none { pickMode = .none; return true }
             return false

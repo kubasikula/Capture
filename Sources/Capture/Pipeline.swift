@@ -36,6 +36,7 @@ enum Pipeline {
         default: break
         }
         img = toOrigin(img)
+        if Lens.isNeeded(s) { img = Lens.apply(s, img) }
 
         if abs(s.straighten) > 0.01 {
             let extent = img.extent
