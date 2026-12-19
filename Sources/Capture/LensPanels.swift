@@ -16,7 +16,22 @@ struct LensCorrectionSection: View {
                 Text("Manual").font(.system(size: 12)).foregroundColor(.secondary)
             }
             .help("Lens profiles are not available yet; set the corrections by hand.")
-            Toggle("Chromatic Aberration", isOn: $model.settings.caEnabled).font(.system(size: 12))
+            HStack {
+                Toggle("Chromatic Aberration", isOn: Binding(
+                    get: { model.settings.caEnabled },
+                    set: { on in
+                        model.settings.caEnabled = on
+                        // Measure automatically the first time it is turned on.
+                        if on && model.settings.caRed == 0 && model.settings.caBlue == 0 { model.autoChromatic() }
+                    }
+                )).font(.system(size: 12))
+                Spacer()
+                Button("Auto") { model.autoChromatic() }
+                    .help("Measure the color fringes on the edges of this photo and correct them")
+            }
+            if !model.caStatus.isEmpty {
+                Text(model.caStatus).font(.caption2).foregroundColor(.secondary)
+            }
             if model.settings.caEnabled {
                 AdjustSlider(title: "Red / Cyan", key: \.caRed, range: -100...100, format: "%+.0f")
                 AdjustSlider(title: "Blue / Yellow", key: \.caBlue, range: -100...100, format: "%+.0f")

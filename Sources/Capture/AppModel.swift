@@ -173,6 +173,7 @@ final class AppModel: ObservableObject {
     /// How the current photo was opened, for the Settings panel.
     @Published var lastOpenInfo = ""
     @Published var isUpgrading = false
+    @Published var caStatus = ""
     private var openStarted = Date()
     private var renderedSaveWork: DispatchWorkItem?
     /// Background preview building for the whole folder.
@@ -451,6 +452,7 @@ final class AppModel: ObservableObject {
         let token = loadToken
         openStarted = Date()
         focusImage = nil
+        caStatus = ""
 
         if let cached = cache[url] {
             isLoading = false
@@ -777,6 +779,29 @@ final class AppModel: ObservableObject {
         let work = DispatchWorkItem { RenderedCache.save(image, for: url) }
         renderedSaveWork = work
         DispatchQueue.global(qos: .utility).asyncAfter(deadline: .now() + 1.0, execute: work)
+    }
+
+    /// Measures the chromatic aberration of this photo and sets the corrections.
+    func autoChromatic() {
+        guard let loaded = loaded else { return }
+        caStatus = "Analyzing…"
+        let source = fullImage?.url == loaded.url ? fullImage!.image : loaded.proxy
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in
+            let result = ChromaticAnalyzer.analyze(source)
+            DispatchQueue.main.async {
+                guard let self = self, self.loaded?.url == loaded.url else { return }
+                if let r = result {
+                    var s = self.settings
+                    s.caEnabled = true
+                    s.caRed = r.red
+                    s.caBlue = r.blue
+                    self.settings = s
+                    self.caStatus = String(format: "Auto: red %+.1f, blue %+.1f", r.red, r.blue)
+                } else {
+                    self.caStatus = "Not enough sharp edges to measure"
+                }
+            }
+        }
     }
 
     // MARK: - Focus (100 % loupe)
