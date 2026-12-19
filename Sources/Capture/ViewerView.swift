@@ -26,7 +26,17 @@ struct ViewerView: View {
                     let rect = fittedRect(imageSize: size, in: geo.size)
                     ZStack(alignment: .topLeading) {
                         content(after: after, rect: rect)
-                        if model.cropMode {
+                        MouseTrackingView { loc in
+                            model.hoverAt(loc.map {
+                                CGPoint(x: ($0.x - rect.minX) / max(1, rect.width),
+                                        y: ($0.y - rect.minY) / max(1, rect.height))
+                            })
+                        }
+                        .frame(width: geo.size.width, height: geo.size.height)
+                        if model.pickMode != .none && !model.cropMode {
+                            PickerOverlay(imageRect: rect)
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        } else if model.cropMode {
                             CropOverlay(imageRect: rect, imagePixelSize: size)
                         } else if model.compareMode == .split, model.beforeImage != nil {
                             SplitHandle(imageRect: rect)

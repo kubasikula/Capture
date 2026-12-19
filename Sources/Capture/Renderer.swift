@@ -95,6 +95,95 @@ final class Renderer {
         return context.createCGImage(image, from: rect, format: .RGBA8, colorSpace: displaySpace)
     }
 
+    // MARK: - Sampling
+
+    /// Average color (linear RGB) of a small square around a normalized point (top-left origin).
+    func sample(_ image: CIImage, at p: CGPoint, radius: CGFloat = 3, linear: Bool = true) -> RGBColor? {
+        let e = image.extent
+        guard !e.isEmpty, !e.isInfinite else { return nil }
+        let x = e.minX + p.x * e.width
+        let y = e.minY + (1 - p.y) * e.height
+        let rect = CGRect(x: x - radius, y: y - radius, width: radius * 2 + 1, height: radius * 2 + 1).intersection(e)
+        guard !rect.isEmpty else { return nil }
+        let avg = image.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: rect)])
+        return renderPixel(avg, linear: linear)
+    }
+
+    /// Renders the pixel at the origin of `image` as floats.
+    func renderPixel(_ image: CIImage, linear: Bool = true) -> RGBColor? {
+        var px = [Float](repeating: 0, count: 4)
+        let space = linear ? linearSpace : CGColorSpace(name: CGColorSpace.sRGB)!
+        let origin = image.extent.origin
+        let bounds = CGRect(x: origin.x.isFinite ? origin.x : 0, y: origin.y.isFinite ? origin.y : 0, width: 1, height: 1)
+        px.withUnsafeMutableBytes { buf in
+            context.render(image, toBitmap: buf.baseAddress!, rowBytes: 16, bounds: bounds,
+                           format: .RGBAf, colorSpace: space)
+        }
+        return RGBColor(r: Double(px[0]), g: Double(px[1]), b: Double(px[2]))
+    }
+
+    /// Finds the Kelvin and tint that make `color` neutral gray.
+    func whiteBalance(neutralizing color: RGBColor, context ctx: RenderContext) -> (kelvin: Double, tint: Double) {
+        let swatch = CIImage(color: CIColor(red: CGFloat(color.r), green: CGFloat(color.g), blue: CGFloat(color.b),
+                                            colorSpace: linearSpace)!)
+            .cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1))
+        func eval(_ k: Double, _ t: Double) -> RGBColor {
+            renderPixel(Pipeline.whiteBalance(swatch, kelvin: k, tint: t, ctx)) ?? color
+        }
+        // Bisection on each axis, a few alternating rounds.
+        func solve(lo: Double, hi: Double, f: (Double) -> Double) -> Double {
+            var a = lo, b = hi
+            let fa = f(a), fb = f(b)
+            if fa.sign == fb.sign { return abs(fa) < abs(fb) ? a : b }
+            let increasing = fb > fa
+            for _ in 0..<22 {
+                let m = (a + b) / 2
+                let v = f(m)
+                if (v > 0) == increasing { b = m } else { a = m }
+            }
+            return (a + b) / 2
+        }
+        var k = ctx.asShotKelvin
+        var t = ctx.asShotTint
+        for _ in 0..<3 {
+            k = solve(lo: 2000, hi: 25000) { kk in
+                let c = eval(kk, t); return c.r - c.b
+            }
+            t = solve(lo: -150, hi: 150) { tt in
+                let c = eval(k, tt); return c.g - (c.r + c.b) / 2
+            }
+        }
+        return (k, t)
+    }
+
+    /// Estimates the haze color from the brightest low-contrast areas of the photo.
+    func estimateHaze(_ proxy: CIImage) -> RGBColor {
+        let e = proxy.extent
+        let scale = min(1, 96 / max(e.width, e.height))
+        let small = proxy.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1.0])
+        let rect = small.extent.integral
+        let w = Int(rect.width), h = Int(rect.height)
+        guard w > 0, h > 0 else { return RGBColor(r: 0.8, g: 0.8, b: 0.8) }
+        var px = [Float](repeating: 0, count: w * h * 4)
+        px.withUnsafeMutableBytes { buf in
+            context.render(small, toBitmap: buf.baseAddress!, rowBytes: w * 16, bounds: rect,
+                           format: .RGBAf, colorSpace: linearSpace)
+        }
+        var items: [(Float, Int)] = []
+        items.reserveCapacity(w * h)
+        for i in 0..<(w * h) {
+            items.append((min(px[i * 4], px[i * 4 + 1], px[i * 4 + 2]), i))
+        }
+        items.sort { $0.0 > $1.0 }
+        let n = max(1, items.count / 100)
+        var r: Float = 0, g: Float = 0, b: Float = 0
+        for (_, i) in items.prefix(n) {
+            r += px[i * 4]; g += px[i * 4 + 1]; b += px[i * 4 + 2]
+        }
+        let f = 1 / Float(n)
+        return RGBColor(r: Double(min(1, r * f)), g: Double(min(1, g * f)), b: Double(min(1, b * f)))
+    }
+
     // MARK: - Histogram
 
     func histogram(of cg: CGImage) -> Histogram {
@@ -144,8 +233,9 @@ final class Renderer {
 
     // MARK: - Export
 
-    func export(full: CIImage, settings: EditSettings, source: URL, to url: URL, options: ExportOptions) throws {
-        var img = Pipeline.apply(settings, to: full)
+    func export(full: CIImage, settings: EditSettings, context ctx: RenderContext,
+                source: URL, to url: URL, options: ExportOptions) throws {
+        var img = Pipeline.apply(settings, to: full, context: ctx)
         if options.limitSize {
             let e = img.extent
             let scale = min(1, CGFloat(options.longSide) / max(e.width, e.height))

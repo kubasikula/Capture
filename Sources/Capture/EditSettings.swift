@@ -69,32 +69,118 @@ struct ToneCurves: Codable, Equatable {
     var isDefault: Bool { CurveChannel.allCases.allSatisfy { ToneCurves.isIdentity(self[$0]) } }
 }
 
+/// Input/output levels for one channel, all values 0...1.
+struct LevelsChannel: Codable, Equatable {
+    var inBlack: Double = 0
+    var inWhite: Double = 1
+    var gamma: Double = 1          // midtone, 0.1...10 (1 = neutral)
+    var outBlack: Double = 0
+    var outWhite: Double = 1
+
+    var isIdentity: Bool {
+        inBlack == 0 && inWhite == 1 && abs(gamma - 1) < 0.0001 && outBlack == 0 && outWhite == 1
+    }
+
+    func apply(_ x: Double) -> Double {
+        let range = max(0.001, inWhite - inBlack)
+        var v = min(1, max(0, (x - inBlack) / range))
+        if abs(gamma - 1) > 0.0001 { v = pow(v, 1 / gamma) }
+        return outBlack + v * (outWhite - outBlack)
+    }
+}
+
+enum LevelsTarget: String, CaseIterable, Identifiable, Codable {
+    case rgb = "RGB", red = "Red", green = "Green", blue = "Blue"
+    var id: String { rawValue }
+}
+
+struct Levels: Codable, Equatable {
+    var rgb = LevelsChannel()
+    var red = LevelsChannel()
+    var green = LevelsChannel()
+    var blue = LevelsChannel()
+
+    subscript(t: LevelsTarget) -> LevelsChannel {
+        get {
+            switch t {
+            case .rgb: return rgb
+            case .red: return red
+            case .green: return green
+            case .blue: return blue
+            }
+        }
+        set {
+            switch t {
+            case .rgb: rgb = newValue
+            case .red: red = newValue
+            case .green: green = newValue
+            case .blue: blue = newValue
+            }
+        }
+    }
+
+    var isIdentity: Bool { rgb.isIdentity && red.isIdentity && green.isIdentity && blue.isIdentity }
+}
+
+enum ClarityMethod: String, CaseIterable, Identifiable, Codable {
+    case natural = "Natural", punch = "Punch", neutral = "Neutral", classic = "Classic"
+    var id: String { rawValue }
+}
+
+enum VignetteMethod: String, CaseIterable, Identifiable, Codable {
+    case ellipticOnCrop = "Elliptic on Crop"
+    case circularOnCrop = "Circular on Crop"
+    case circular = "Circular"
+    var id: String { rawValue }
+}
+
+/// A color stored as linear RGB, 0...1.
+struct RGBColor: Codable, Equatable {
+    var r: Double
+    var g: Double
+    var b: Double
+}
+
 /// Every adjustment the user can make. Stored separately from the original file,
 /// which is never modified.
 struct EditSettings: Codable, Equatable {
-    // Light
+    // White balance: absolute values, nil = as shot
+    var wbKelvin: Double?
+    var wbTint: Double?
+
+    // Exposure
     var exposure: Double = 0        // EV, -4...4
-    var brightness: Double = 0      // -100...100
     var contrast: Double = 0        // -100...100
+    var brightness: Double = 0      // -100...100
+    var saturation: Double = 0      // -100...100
+    var vibrance: Double = 0        // -100...100
+
+    // High dynamic range
     var highlights: Double = 0      // -100...100
     var shadows: Double = 0         // -100...100
     var whites: Double = 0          // -100...100
     var blacks: Double = 0          // -100...100
 
-    // White balance (relative to the camera's as-shot balance)
-    var temperature: Double = 0     // -100...100
-    var tint: Double = 0            // -100...100
+    // Levels and curves
+    var levels = Levels()
+    var curves = ToneCurves()
 
-    // Color
-    var saturation: Double = 0      // -100...100
-    var vibrance: Double = 0        // -100...100
+    // Clarity
+    var clarityMethod: ClarityMethod = .natural
+    var clarity: Double = 0         // -100...100
+    var structure: Double = 0       // -100...100
+
+    // Dehaze
+    var dehaze: Double = 0          // -100...100
+    var hazeColor: RGBColor?        // nil = automatic
+
+    // Vignetting
+    var vignette: Double = 0        // -100...100
+    var vignetteMethod: VignetteMethod = .ellipticOnCrop
 
     // Detail
     var sharpening: Double = 0      // 0...100
     var noiseReduction: Double = 0  // 0...100
-
-    // Tone curves
-    var curves = ToneCurves()
 
     // Geometry
     var rotationSteps: Int = 0      // quarter turns clockwise, 0...3
@@ -106,24 +192,34 @@ struct EditSettings: Codable, Equatable {
     /// Missing keys fall back to defaults, so edits saved by older versions still load.
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
-        func d(_ key: CodingKeys) -> Double { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? 0 }
-        exposure = d(.exposure)
-        brightness = d(.brightness)
-        contrast = d(.contrast)
-        highlights = d(.highlights)
-        shadows = d(.shadows)
-        whites = d(.whites)
-        blacks = d(.blacks)
-        temperature = d(.temperature)
-        tint = d(.tint)
-        saturation = d(.saturation)
-        vibrance = d(.vibrance)
-        sharpening = d(.sharpening)
-        noiseReduction = d(.noiseReduction)
-        curves = (try? c.decodeIfPresent(ToneCurves.self, forKey: .curves)) ?? ToneCurves()
-        rotationSteps = (try? c.decodeIfPresent(Int.self, forKey: .rotationSteps)) ?? 0
-        straighten = d(.straighten)
-        crop = (try? c.decodeIfPresent(NormalizedRect.self, forKey: .crop)) ?? .full
+        func v<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? c.decodeIfPresent(T.self, forKey: key)) ?? fallback
+        }
+        wbKelvin = (try? c.decodeIfPresent(Double.self, forKey: .wbKelvin)) ?? nil
+        wbTint = (try? c.decodeIfPresent(Double.self, forKey: .wbTint)) ?? nil
+        exposure = v(.exposure, 0.0)
+        contrast = v(.contrast, 0.0)
+        brightness = v(.brightness, 0.0)
+        saturation = v(.saturation, 0.0)
+        vibrance = v(.vibrance, 0.0)
+        highlights = v(.highlights, 0.0)
+        shadows = v(.shadows, 0.0)
+        whites = v(.whites, 0.0)
+        blacks = v(.blacks, 0.0)
+        levels = v(.levels, Levels())
+        curves = v(.curves, ToneCurves())
+        clarityMethod = v(.clarityMethod, ClarityMethod.natural)
+        clarity = v(.clarity, 0.0)
+        structure = v(.structure, 0.0)
+        dehaze = v(.dehaze, 0.0)
+        hazeColor = (try? c.decodeIfPresent(RGBColor.self, forKey: .hazeColor)) ?? nil
+        vignette = v(.vignette, 0.0)
+        vignetteMethod = v(.vignetteMethod, VignetteMethod.ellipticOnCrop)
+        sharpening = v(.sharpening, 0.0)
+        noiseReduction = v(.noiseReduction, 0.0)
+        rotationSteps = v(.rotationSteps, 0)
+        straighten = v(.straighten, 0.0)
+        crop = v(.crop, NormalizedRect.full)
     }
 
     /// The same settings with tonal and color edits removed but geometry kept.
@@ -137,6 +233,36 @@ struct EditSettings: Codable, Equatable {
     }
 
     var isDefault: Bool { self == EditSettings() }
+}
+
+/// Star ratings (0...5) per file, kept by Capture, not written into the photo.
+final class RatingStore: ObservableObject {
+    static let shared = RatingStore()
+    @Published private(set) var ratings: [String: Int] = [:]
+
+    private let fileURL: URL = {
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let dir = base.appendingPathComponent("Capture", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir.appendingPathComponent("Ratings.json")
+    }()
+
+    private init() {
+        if let data = try? Data(contentsOf: fileURL),
+           let dict = try? JSONDecoder().decode([String: Int].self, from: data) {
+            ratings = dict
+        }
+    }
+
+    func rating(for url: URL) -> Int { ratings[url.standardizedFileURL.path] ?? 0 }
+
+    func setRating(_ value: Int, for url: URL) {
+        let key = url.standardizedFileURL.path
+        ratings[key] = value == 0 ? nil : min(5, max(0, value))
+        if let data = try? JSONEncoder().encode(ratings) {
+            try? data.write(to: fileURL, options: .atomic)
+        }
+    }
 }
 
 /// Saves edit settings in Application Support, keyed by the file's path,

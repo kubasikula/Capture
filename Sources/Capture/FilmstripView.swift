@@ -19,50 +19,72 @@ final class ThumbnailCache {
     }
 }
 
+/// Photo browser column on the right.
 struct FilmstripView: View {
     @EnvironmentObject var model: AppModel
+    @ObservedObject private var ratings = RatingStore.shared
 
     var body: some View {
-        if model.files.isEmpty {
+        VStack(spacing: 0) {
             HStack {
+                Text(model.folder?.lastPathComponent ?? "Browser")
+                    .font(.system(size: 11, weight: .semibold))
+                    .lineLimit(1)
+                Spacer()
+                if let sel = model.selected, let i = model.files.firstIndex(of: sel) {
+                    Text("\(i + 1)/\(model.files.count)")
+                        .font(.system(size: 11).monospacedDigit())
+                        .foregroundColor(.accentColor)
+                }
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 26)
+            .background(Color(white: 0.13))
+
+            if model.files.isEmpty {
                 Text(model.folder == nil ? "No folder open" : "No photos in this folder")
                     .foregroundColor(.secondary)
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(Color(white: 0.12))
-        } else {
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal, showsIndicators: true) {
-                    LazyHStack(spacing: 6) {
-                        ForEach(model.files, id: \.self) { url in
-                            ThumbnailCell(url: url, selected: url == model.selected)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            } else {
+                ScrollViewReader { proxy in
+                    ScrollView(.vertical, showsIndicators: true) {
+                        LazyVStack(spacing: 10) {
+                            ForEach(model.files, id: \.self) { url in
+                                ThumbnailCell(url: url,
+                                              selected: url == model.selected,
+                                              rating: ratings.rating(for: url)) { n in
+                                    model.setRating(n, for: url)
+                                }
                                 .id(url)
                                 .onTapGesture { model.open(url) }
+                            }
                         }
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 8)
                     }
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 6)
-                }
-                .onChange(of: model.selected) { sel in
-                    if let sel = sel {
-                        withAnimation { proxy.scrollTo(sel, anchor: .center) }
+                    .onChange(of: model.selected) { sel in
+                        if let sel = sel {
+                            withAnimation { proxy.scrollTo(sel, anchor: .center) }
+                        }
                     }
                 }
             }
-            .background(Color(white: 0.12))
         }
+        .background(Color(white: 0.12))
     }
 }
 
 struct ThumbnailCell: View {
     let url: URL
     let selected: Bool
+    let rating: Int
+    let onRate: (Int) -> Void
     @State private var image: NSImage?
 
     var body: some View {
-        VStack(spacing: 3) {
+        VStack(spacing: 4) {
             ZStack {
-                Color(white: 0.18)
+                Color(white: 0.16)
                 if let image = image {
                     Image(nsImage: image)
                         .resizable()
@@ -71,28 +93,33 @@ struct ThumbnailCell: View {
                     ProgressView().controlSize(.small)
                 }
             }
-            .frame(width: 104, height: 70)
-            .clipShape(RoundedRectangle(cornerRadius: 4))
-            .overlay(
-                RoundedRectangle(cornerRadius: 4)
-                    .stroke(selected ? Color.accentColor : Color.clear, lineWidth: 2)
-            )
-            .overlay(alignment: .topTrailing) {
+            .frame(height: 124)
+            .overlay(alignment: .bottomTrailing) {
                 if EditStore.hasEdits(for: url) {
                     Image(systemName: "slider.horizontal.3")
                         .font(.system(size: 8, weight: .bold))
                         .padding(3)
                         .background(Color.black.opacity(0.6), in: Circle())
-                        .padding(3)
+                        .padding(4)
                 }
             }
+            StarRatingView(rating: rating, size: 10, onSet: onRate)
             Text(url.lastPathComponent)
                 .font(.system(size: 10))
                 .lineLimit(1)
                 .truncationMode(.middle)
                 .foregroundColor(selected ? .primary : .secondary)
-                .frame(width: 104)
         }
+        .padding(6)
+        .background(
+            RoundedRectangle(cornerRadius: 6)
+                .fill(selected ? Color(white: 0.24) : Color.clear)
+        )
+        .overlay(
+            RoundedRectangle(cornerRadius: 6)
+                .stroke(selected ? Color(white: 0.6) : Color.clear, lineWidth: 1)
+        )
+        .contentShape(Rectangle())
         .onAppear {
             ThumbnailCache.shared.image(for: url) { self.image = $0 }
         }

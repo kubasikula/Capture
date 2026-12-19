@@ -85,6 +85,12 @@ struct CaptureApp: App {
                     model.compareMode = model.compareMode == .split ? .after : .split
                 }
                 .keyboardShortcut("y", modifiers: [.command, .shift])
+                Button("Exposure Warning") { model.exposureWarning.toggle() }
+                    .keyboardShortcut("w", modifiers: [.command, .shift])
+                Divider()
+                ForEach(0...5, id: \.self) { n in
+                    Button(n == 0 ? "No Rating" : String(repeating: "★", count: n)) { model.setRating(n) }
+                }
             }
         }
     }

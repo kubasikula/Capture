@@ -3,6 +3,23 @@ import SwiftUI
 import AppKit
 import CoreImage
 
+enum PickMode: Equatable {
+    case none
+    case whiteBalance
+    case levelsBlack
+    case levelsWhite
+}
+
+/// Pixel values under the mouse pointer. Kept apart from AppModel so that
+/// moving the mouse does not redraw the whole window.
+final class HoverModel: ObservableObject {
+    @Published var rgb: (r: Int, g: Int, b: Int)?
+    var luma: Int? {
+        guard let c = rgb else { return nil }
+        return Int((0.2126 * Double(c.r) + 0.7152 * Double(c.g) + 0.0722 * Double(c.b)).rounded())
+    }
+}
+
 enum CompareMode: String, CaseIterable, Identifiable {
     case after = "After"
     case before = "Before"
@@ -41,6 +58,11 @@ final class AppModel: ObservableObject {
     @Published var cropAspect: CropAspect = .free {
         didSet { applyCropAspect() }
     }
+    @Published var pickMode: PickMode = .none
+    @Published var levelsTarget: LevelsTarget = .rgb
+    @Published var exposureWarning = false { didSet { scheduleRender() } }
+    let hover = HoverModel()
+    private var afterPixels: (data: Data, width: Int, height: Int, bytesPerRow: Int)?
     @Published var showExport = false
     @Published var exportStatus: String?
     @Published var rawEngine: RawEngine = RawEngine(rawValue: UserDefaults.standard.string(forKey: "rawEngine") ?? "") ?? .apple {
@@ -76,11 +98,26 @@ final class AppModel: ObservableObject {
     private var loadToken = 0
 
     var hasImage: Bool { loaded != nil }
+    var asShotKelvin: Double { loaded?.context.asShotKelvin ?? 5500 }
+    var asShotTint: Double { loaded?.context.asShotTint ?? 0 }
     var canUndo: Bool { !undoStack.isEmpty }
     var canRedo: Bool { !redoStack.isEmpty }
     var canPaste: Bool { clipboard != nil && hasImage }
 
+    private var keyMonitor: Any?
+
     init() {
+        // Number keys 0–5 rate the current photo, as long as no text field is being edited.
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+            guard let self = self else { return event }
+            let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
+            guard mods.isEmpty, let chars = event.charactersIgnoringModifiers, chars.count == 1,
+                  let n = Int(chars), (0...5).contains(n) else { return event }
+            if NSApp.keyWindow?.firstResponder is NSText { return event }
+            guard self.selected != nil else { return event }
+            self.setRating(n)
+            return nil
+        }
         if let path = UserDefaults.standard.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
@@ -378,27 +415,146 @@ final class AppModel: ObservableObject {
     }
 
     func scheduleRender() {
-        guard let proxy = loaded?.proxy else { return }
+        guard let loaded = loaded else { return }
+        let proxy = loaded.proxy
+        let ctx = loaded.context
         let g = nextGeneration()
         var s = settings
         if cropMode { s.crop = .full }
         let needsBefore = compareMode != .after && !cropMode
+        let warn = exposureWarning
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
             let renderer = Renderer.shared
-            let after = renderer.renderForDisplay(Pipeline.apply(s, to: proxy))
+            let edited = Pipeline.apply(s, to: proxy, context: ctx)
+            let clean = renderer.renderForDisplay(edited)
+            let after = warn ? renderer.renderForDisplay(Pipeline.exposureWarning(edited)) : clean
             var before: CGImage?
             if needsBefore {
-                before = renderer.renderForDisplay(Pipeline.apply(s.geometryOnly, to: proxy))
+                before = renderer.renderForDisplay(Pipeline.apply(s.geometryOnly, to: proxy, context: ctx))
             }
-            let hist = after.map { renderer.histogram(of: $0) } ?? Histogram()
+            let hist = clean.map { renderer.histogram(of: $0) } ?? Histogram()
+            let pixels = clean.flatMap { cg -> (Data, Int, Int, Int)? in
+                guard let d = cg.dataProvider?.data as Data? else { return nil }
+                return (d, cg.width, cg.height, cg.bytesPerRow)
+            }
             DispatchQueue.main.async {
                 guard self.isCurrent(g) else { return }
                 self.afterImage = after
                 self.beforeImage = before
                 self.histogram = hist
+                self.afterPixels = pixels.map { (data: $0.0, width: $0.1, height: $0.2, bytesPerRow: $0.3) }
             }
         }
+    }
+
+    // MARK: - Pointer readout and pickers
+
+    /// Updates the RGB readout for a normalized point (top-left origin) on the displayed image.
+    func hoverAt(_ p: CGPoint?) {
+        guard let p = p, let px = afterPixels, p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else {
+            if hover.rgb != nil { hover.rgb = nil }
+            return
+        }
+        let x = min(px.width - 1, Int(p.x * CGFloat(px.width)))
+        let y = min(px.height - 1, Int(p.y * CGFloat(px.height)))
+        let o = y * px.bytesPerRow + x * 4
+        guard o + 2 < px.data.count else { return }
+        let c = (r: Int(px.data[o]), g: Int(px.data[o + 1]), b: Int(px.data[o + 2]))
+        if let h = hover.rgb, h.r == c.r, h.g == c.g, h.b == c.b { return }
+        hover.rgb = c
+    }
+
+    /// Handles a click on the photo while a picker is active.
+    func pick(at p: CGPoint) {
+        guard let loaded = loaded else { pickMode = .none; return }
+        let mode = pickMode
+        pickMode = .none
+        let s = settings
+        let ctx = loaded.context
+        let proxy = loaded.proxy
+        let target = levelsTarget
+        renderQueue.async { [weak self] in
+            let renderer = Renderer.shared
+            switch mode {
+            case .none:
+                return
+            case .whiteBalance:
+                // Sample before white balance, then solve for the neutral setting.
+                var base = s
+                base.wbKelvin = nil
+                base.wbTint = nil
+                var raw = Pipeline.geometry(base, proxy)
+                if base.exposure != 0 {
+                    raw = raw.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: base.exposure])
+                }
+                guard let c = renderer.sample(raw, at: p), c.r + c.g + c.b > 0.0005 else { return }
+                let wb = renderer.whiteBalance(neutralizing: c, context: ctx)
+                DispatchQueue.main.async {
+                    self?.settings.wbKelvin = (wb.kelvin).rounded()
+                    self?.settings.wbTint = (wb.tint * 10).rounded() / 10
+                }
+            case .levelsBlack, .levelsWhite:
+                // Sample the photo without the current levels, in display (gamma) values.
+                var base = s
+                base.levels[target] = LevelsChannel()
+                let img = Pipeline.apply(base, to: proxy, context: ctx)
+                guard let c = renderer.sample(img, at: p, linear: false) else { return }
+                DispatchQueue.main.async {
+                    guard let self = self else { return }
+                    var ch = self.settings.levels[target]
+                    let value: Double
+                    switch target {
+                    case .rgb: value = mode == .levelsBlack ? min(c.r, c.g, c.b) : max(c.r, c.g, c.b)
+                    case .red: value = c.r
+                    case .green: value = c.g
+                    case .blue: value = c.b
+                    }
+                    if mode == .levelsBlack {
+                        ch.inBlack = min(max(0, value), ch.inWhite - 0.02)
+                    } else {
+                        ch.inWhite = max(min(1, value), ch.inBlack + 0.02)
+                    }
+                    self.settings.levels[target] = ch
+                }
+            }
+        }
+    }
+
+    /// Sets the black and white points so the darkest and brightest 0.1 % just clip.
+    func autoLevels() {
+        let h = histogram
+        guard !h.isEmpty else { return }
+        func bounds(_ bins: [Float]) -> (Double, Double) {
+            let total = bins.reduce(0, +)
+            guard total > 0 else { return (0, 1) }
+            let cut = total * 0.001
+            var acc: Float = 0
+            var lo = 0
+            for (i, v) in bins.enumerated() { acc += v; if acc > cut { lo = i; break } }
+            acc = 0
+            var hi = 255
+            for (i, v) in bins.enumerated().reversed() { acc += v; if acc > cut { hi = i; break } }
+            return (Double(lo) / 255, Double(max(hi, lo + 5)) / 255)
+        }
+        // Measured on the current result, so convert back through the existing levels.
+        let current = settings.levels.rgb
+        let (lo, hi) = bounds(h.luma)
+        func inverse(_ y: Double) -> Double {
+            current.inBlack + y * (current.inWhite - current.inBlack)
+        }
+        var ch = current
+        ch.inBlack = max(0, inverse(lo))
+        ch.inWhite = min(1, inverse(hi))
+        settings.levels.rgb = ch
+    }
+
+    // MARK: - Ratings
+
+    func setRating(_ value: Int, for url: URL? = nil) {
+        guard let url = url ?? selected else { return }
+        let current = RatingStore.shared.rating(for: url)
+        RatingStore.shared.setRating(current == value && url == selected ? 0 : value, for: url)
     }
 
     // MARK: - Export
@@ -418,7 +574,8 @@ final class AppModel: ObservableObject {
             var message: String
             do {
                 let full = try loaded.makeFull()
-                try Renderer.shared.export(full: full, settings: s, source: source, to: target, options: options)
+                try Renderer.shared.export(full: full, settings: s, context: loaded.context,
+                                           source: source, to: target, options: options)
                 message = "Exported \(target.lastPathComponent)"
             } catch {
                 message = "Export failed: \(error.localizedDescription)"

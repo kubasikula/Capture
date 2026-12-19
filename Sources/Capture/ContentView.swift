@@ -4,17 +4,19 @@ struct ContentView: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 0) {
+        HStack(spacing: 0) {
+            AdjustmentsPanel()
+                .frame(width: 320)
+            Divider()
+            VStack(spacing: 0) {
+                ViewerHeader()
                 ViewerView()
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                Divider()
-                AdjustmentsPanel()
-                    .frame(width: 310)
+                ViewerInfoBar()
             }
             Divider()
             FilmstripView()
-                .frame(height: 104)
+                .frame(width: 210)
         }
         .background(Color(white: 0.11))
         .toolbar {
@@ -44,6 +46,11 @@ struct ContentView: View {
                 }
                 .disabled(!model.hasImage)
                 .help("Rotate right (⌘])")
+                Toggle(isOn: $model.exposureWarning) {
+                    Label("Exposure Warning", systemImage: "exclamationmark.triangle")
+                }
+                .disabled(!model.hasImage)
+                .help("Show clipped highlights in red (⌘⇧W)")
                 Toggle(isOn: $model.cropMode) {
                     Label("Crop", systemImage: "crop")
                 }

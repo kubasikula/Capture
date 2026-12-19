@@ -5,128 +5,209 @@ struct AdjustmentsPanel: View {
     @State private var curveChannel: CurveChannel = .rgb
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
+        VStack(spacing: 0) {
+            // Always visible.
+            VStack(spacing: 6) {
                 HistogramView(histogram: model.histogram)
-                    .frame(height: 110)
+                    .frame(height: 120)
                 ShotInfoBar(info: model.shotInfo)
-                infoBlock
+            }
+            .padding(10)
+            .background(Color(white: 0.12))
+            Divider()
 
-                PanelSection(title: "Light", onReset: resetLight) {
-                    AdjustSlider(title: "Exposure", key: \.exposure, range: -4...4, format: "%+.2f EV")
-                    AdjustSlider(title: "Brightness", key: \.brightness)
-                    AdjustSlider(title: "Contrast", key: \.contrast)
-                    AdjustSlider(title: "Highlights", key: \.highlights)
-                    AdjustSlider(title: "Shadows", key: \.shadows)
-                    AdjustSlider(title: "Whites", key: \.whites)
-                    AdjustSlider(title: "Blacks", key: \.blacks)
-                }
-
-                PanelSection(title: "White Balance", onReset: {
-                    model.settings.temperature = 0
-                    model.settings.tint = 0
-                }) {
-                    AdjustSlider(title: "Temperature", key: \.temperature,
-                                 track: [Color(red: 0.3, green: 0.5, blue: 1), Color(red: 1, green: 0.8, blue: 0.3)])
-                    AdjustSlider(title: "Tint", key: \.tint,
-                                 track: [Color(red: 0.3, green: 0.85, blue: 0.4), Color(red: 0.9, green: 0.35, blue: 0.85)])
-                }
-
-                PanelSection(title: "Color", onReset: {
-                    model.settings.saturation = 0
-                    model.settings.vibrance = 0
-                }) {
-                    AdjustSlider(title: "Saturation", key: \.saturation)
-                    AdjustSlider(title: "Vibrance", key: \.vibrance)
-                }
-
-                PanelSection(title: "Curve", onReset: {
-                    model.settings.curves[curveChannel] = ToneCurves.identity
-                }) {
-                    Picker("Channel", selection: $curveChannel) {
-                        ForEach(CurveChannel.allCases) { ch in
-                            Text(ch.rawValue).tag(ch)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    whiteBalance
+                    PanelSection(title: "Exposure", onReset: {
+                        model.settings.exposure = 0
+                        model.settings.contrast = 0
+                        model.settings.brightness = 0
+                        model.settings.saturation = 0
+                        model.settings.vibrance = 0
+                    }) {
+                        AdjustSlider(title: "Exposure", key: \.exposure, range: -4...4, format: "%+.2f")
+                        AdjustSlider(title: "Contrast", key: \.contrast)
+                        AdjustSlider(title: "Brightness", key: \.brightness)
+                        AdjustSlider(title: "Saturation", key: \.saturation)
+                        AdjustSlider(title: "Vibrance", key: \.vibrance)
+                    }
+                    PanelSection(title: "High Dynamic Range", onReset: {
+                        model.settings.highlights = 0
+                        model.settings.shadows = 0
+                        model.settings.whites = 0
+                        model.settings.blacks = 0
+                    }) {
+                        AdjustSlider(title: "Highlight", key: \.highlights)
+                        AdjustSlider(title: "Shadow", key: \.shadows)
+                        AdjustSlider(title: "White", key: \.whites)
+                        AdjustSlider(title: "Black", key: \.blacks)
+                    }
+                    PanelSection(title: "Levels", onReset: { model.settings.levels = Levels() }) {
+                        LevelsEditor()
+                    }
+                    curveSection
+                    PanelSection(title: "Clarity", onReset: {
+                        model.settings.clarity = 0
+                        model.settings.structure = 0
+                        model.settings.clarityMethod = .natural
+                    }) {
+                        Picker("Method", selection: $model.settings.clarityMethod) {
+                            ForEach(ClarityMethod.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        AdjustSlider(title: "Clarity", key: \.clarity)
+                        AdjustSlider(title: "Structure", key: \.structure)
+                    }
+                    PanelSection(title: "Dehaze", onReset: {
+                        model.settings.dehaze = 0
+                        model.settings.hazeColor = nil
+                    }) {
+                        AdjustSlider(title: "Amount", key: \.dehaze)
+                        HStack {
+                            Text("Haze Tone").font(.system(size: 12))
+                            Spacer()
+                            Picker("", selection: hazeAuto) {
+                                Text("Auto").tag(true)
+                                Text("Custom").tag(false)
+                            }
+                            .labelsHidden()
+                            .frame(width: 100)
+                            ColorPicker("", selection: hazeColor, supportsOpacity: false)
+                                .labelsHidden()
+                                .disabled(model.settings.hazeColor == nil)
                         }
                     }
-                    .pickerStyle(.segmented)
-                    .labelsHidden()
-                    CurveEditor(
-                        points: Binding(
-                            get: { model.settings.curves[curveChannel] },
-                            set: { model.settings.curves[curveChannel] = $0 }
-                        ),
-                        color: curveColor,
-                        histogram: curveHistogram
-                    )
-                    .frame(height: 230)
-                    Text("Click to add a point. Double-click a point or drag it out to remove it.")
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                PanelSection(title: "Detail", onReset: {
-                    model.settings.sharpening = 0
-                    model.settings.noiseReduction = 0
-                }) {
-                    AdjustSlider(title: "Sharpening", key: \.sharpening, range: 0...100)
-                    AdjustSlider(title: "Noise Reduction", key: \.noiseReduction, range: 0...100)
-                }
-
-                PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
-                    Picker("Aspect", selection: $model.cropAspect) {
-                        ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
+                    PanelSection(title: "Vignetting", onReset: {
+                        model.settings.vignette = 0
+                        model.settings.vignetteMethod = .ellipticOnCrop
+                    }) {
+                        AdjustSlider(title: "Amount", key: \.vignette)
+                        Picker("Method", selection: $model.settings.vignetteMethod) {
+                            ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
+                        }
                     }
-                    AdjustSlider(title: "Straighten", key: \.straighten, range: -45...45, format: "%+.1f°")
+                    PanelSection(title: "Detail", onReset: {
+                        model.settings.sharpening = 0
+                        model.settings.noiseReduction = 0
+                    }) {
+                        AdjustSlider(title: "Sharpening", key: \.sharpening, range: 0...100)
+                        AdjustSlider(title: "Noise Reduction", key: \.noiseReduction, range: 0...100)
+                    }
+                    PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
+                        Picker("Aspect", selection: $model.cropAspect) {
+                            ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        AdjustSlider(title: "Straighten", key: \.straighten, range: -45...45, format: "%+.1f°")
+                        HStack {
+                            Button { model.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
+                            Button { model.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
+                            Spacer()
+                            Button(model.cropMode ? "Done" : "Crop…") { model.cropMode.toggle() }
+                        }
+                    }
+                    PanelSection(title: "Settings", onReset: nil, startExpanded: false) {
+                        Picker("RAW engine", selection: $model.rawEngine) {
+                            ForEach(RawEngine.allCases) { Text($0.rawValue).tag($0) }
+                        }
+                        Text("If a photo does not open with one engine, Capture tries the other one automatically.")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    infoBlock
                     HStack {
-                        Button { model.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
-                        Button { model.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
+                        Button("Copy") { model.copySettings() }
+                            .help("Copy adjustments (⇧⌘C)")
+                        Button("Paste") { model.pasteSettings() }
+                            .disabled(!model.canPaste)
+                            .help("Paste adjustments onto this photo (⇧⌘V)")
                         Spacer()
-                        Button(model.cropMode ? "Done" : "Crop…") { model.cropMode.toggle() }
+                        Button("Reset All") { model.resetAll() }
                     }
+                    .padding(.top, 4)
                 }
-
-                PanelSection(title: "Settings", onReset: nil, startExpanded: false) {
-                    Picker("RAW engine", selection: $model.rawEngine) {
-                        ForEach(RawEngine.allCases) { Text($0.rawValue).tag($0) }
-                    }
-                    Text("If a photo does not open with one engine, Capture tries the other one automatically.")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-
-                HStack {
-                    Button("Copy") { model.copySettings() }
-                        .help("Copy adjustments (⇧⌘C)")
-                    Button("Paste") { model.pasteSettings() }
-                        .disabled(!model.canPaste)
-                        .help("Paste adjustments onto this photo (⇧⌘V)")
-                    Spacer()
-                    Button("Reset All") { model.resetAll() }
-                }
-                .padding(.top, 4)
+                .padding(10)
+                .disabled(!model.hasImage)
             }
-            .padding(12)
-            .disabled(!model.hasImage)
         }
         .background(Color(white: 0.14))
     }
 
-    private var infoBlock: some View {
-        VStack(alignment: .leading, spacing: 2) {
-            if let camera = model.shotInfo.camera {
-                Text([camera, model.shotInfo.lens].compactMap { $0 }.joined(separator: "  ·  "))
-                    .lineLimit(2)
+    // MARK: - White balance
+
+    private var whiteBalance: some View {
+        PanelSection(title: "White Balance", onReset: {
+            model.settings.wbKelvin = nil
+            model.settings.wbTint = nil
+        }, accessory: AnyView(
+            Button { model.pickMode = model.pickMode == .whiteBalance ? .none : .whiteBalance } label: {
+                Image(systemName: "eyedropper")
             }
-            if model.pixelSize != .zero {
-                Text("\(Int(model.pixelSize.width)) × \(Int(model.pixelSize.height))  ·  \(model.engineName)"
-                     + (model.shotInfo.date.map { "  ·  \($0)" } ?? ""))
+            .buttonStyle(.plain)
+            .foregroundColor(model.pickMode == .whiteBalance ? .accentColor : .secondary)
+            .help("Pick a neutral gray point in the photo")
+        )) {
+            HStack {
+                Text("Mode").font(.system(size: 12))
+                Spacer()
+                Text(model.settings.wbKelvin == nil && model.settings.wbTint == nil ? "As Shot" : "Custom")
+                    .font(.system(size: 12))
+                    .foregroundColor(.secondary)
             }
+            ValueSlider(
+                title: "Kelvin",
+                value: Binding(
+                    get: { model.settings.wbKelvin ?? model.asShotKelvin },
+                    set: { model.settings.wbKelvin = $0.rounded() }
+                ),
+                range: 2000...15000,
+                format: "%.0f",
+                resetValue: model.asShotKelvin,
+                onReset: { model.settings.wbKelvin = nil },
+                track: [Color(red: 0.3, green: 0.5, blue: 1), Color(red: 1, green: 0.85, blue: 0.3)]
+            )
+            ValueSlider(
+                title: "Tint",
+                value: Binding(
+                    get: { model.settings.wbTint ?? model.asShotTint },
+                    set: { model.settings.wbTint = ($0 * 10).rounded() / 10 }
+                ),
+                range: -100...100,
+                format: "%.1f",
+                resetValue: model.asShotTint,
+                onReset: { model.settings.wbTint = nil },
+                track: [Color(red: 0.3, green: 0.85, blue: 0.4), Color(red: 0.9, green: 0.35, blue: 0.85)]
+            )
         }
-        .font(.caption)
-        .foregroundColor(.secondary)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    // MARK: - Curve
+
+    private var curveSection: some View {
+        PanelSection(title: "Curve", onReset: {
+            model.settings.curves[curveChannel] = ToneCurves.identity
+        }) {
+            Picker("Channel", selection: $curveChannel) {
+                ForEach(CurveChannel.allCases) { ch in
+                    Text(ch.rawValue).tag(ch)
+                }
+            }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            CurveEditor(
+                points: Binding(
+                    get: { model.settings.curves[curveChannel] },
+                    set: { model.settings.curves[curveChannel] = $0 }
+                ),
+                color: curveColor,
+                histogram: curveHistogram
+            )
+            .frame(height: 230)
+            Text("Click to add a point. Double-click a point or drag it out to remove it.")
+                .font(.caption2)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var curveColor: Color {
@@ -147,14 +228,48 @@ struct AdjustmentsPanel: View {
         }
     }
 
-    private func resetLight() {
-        model.settings.whites = 0
-        model.settings.blacks = 0
-        model.settings.exposure = 0
-        model.settings.brightness = 0
-        model.settings.contrast = 0
-        model.settings.highlights = 0
-        model.settings.shadows = 0
+    // MARK: - Dehaze
+
+    private var hazeAuto: Binding<Bool> {
+        Binding(
+            get: { model.settings.hazeColor == nil },
+            set: { auto in
+                model.settings.hazeColor = auto ? nil : (model.settings.hazeColor ?? RGBColor(r: 0.75, g: 0.78, b: 0.82))
+            }
+        )
+    }
+
+    private var hazeColor: Binding<CGColor> {
+        Binding(
+            get: {
+                let c = model.settings.hazeColor ?? RGBColor(r: 0.8, g: 0.8, b: 0.8)
+                return CGColor(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: 1)
+            },
+            set: { cg in
+                guard let srgb = cg.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
+                      let comps = srgb.components, comps.count >= 3 else { return }
+                model.settings.hazeColor = RGBColor(r: Double(comps[0]), g: Double(comps[1]), b: Double(comps[2]))
+            }
+        )
+    }
+
+    // MARK: - Info
+
+    private var infoBlock: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            if let camera = model.shotInfo.camera {
+                Text([camera, model.shotInfo.lens].compactMap { $0 }.joined(separator: "  ·  "))
+                    .lineLimit(2)
+            }
+            if model.pixelSize != .zero {
+                Text("\(Int(model.pixelSize.width)) × \(Int(model.pixelSize.height))  ·  \(model.engineName)"
+                     + (model.shotInfo.date.map { "  ·  \($0)" } ?? ""))
+            }
+        }
+        .font(.caption)
+        .foregroundColor(.secondary)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.top, 4)
     }
 }
 
@@ -162,6 +277,7 @@ struct PanelSection<Content: View>: View {
     let title: String
     let onReset: (() -> Void)?
     var startExpanded = true
+    var accessory: AnyView? = nil
     @ViewBuilder let content: () -> Content
     @State private var expanded: Bool?
 
@@ -184,6 +300,7 @@ struct PanelSection<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
+                if let accessory = accessory, isOpen { accessory }
                 if let onReset = onReset, isOpen {
                     Button(action: onReset) {
                         Image(systemName: "arrow.counterclockwise")
@@ -211,25 +328,40 @@ struct AdjustSlider: View {
     var track: [Color]? = nil
 
     var body: some View {
-        let binding = Binding<Double>(
-            get: { model.settings[keyPath: key] },
-            set: { model.settings[keyPath: key] = $0 }
+        ValueSlider(
+            title: title,
+            value: Binding(
+                get: { model.settings[keyPath: key] },
+                set: { model.settings[keyPath: key] = $0 }
+            ),
+            range: range,
+            format: format,
+            resetValue: 0,
+            onReset: nil,
+            track: track
         )
-        VStack(alignment: .leading, spacing: 2) {
-            HStack {
-                Text(title)
-                Spacer()
-                Text(valueText(binding.wrappedValue))
-                    .monospacedDigit()
-                    .foregroundColor(binding.wrappedValue == 0 ? .secondary : .primary)
-            }
-            .font(.system(size: 12))
-            .contentShape(Rectangle())
-            .onTapGesture(count: 2) { binding.wrappedValue = 0 }
-            .help("Double-click to reset")
+    }
+}
 
-            Slider(value: binding, in: range)
-                .controlSize(.small)
+struct ValueSlider: View {
+    let title: String
+    @Binding var value: Double
+    var range: ClosedRange<Double>
+    var format: String
+    var resetValue: Double
+    var onReset: (() -> Void)?
+    var track: [Color]?
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title)
+                .font(.system(size: 12))
+                .frame(width: 78, alignment: .trailing)
+                .contentShape(Rectangle())
+                .onTapGesture(count: 2) { reset() }
+                .help("Double-click to reset")
+            Slider(value: $value, in: range)
+                .controlSize(.mini)
                 .background(
                     Group {
                         if let colors = track {
@@ -240,11 +372,20 @@ struct AdjustSlider: View {
                         }
                     }
                 )
+            Text(valueText)
+                .font(.system(size: 11).monospacedDigit())
+                .foregroundColor(abs(value - resetValue) < 0.0001 ? .secondary : .primary)
+                .frame(width: 44, alignment: .trailing)
+                .onTapGesture(count: 2) { reset() }
         }
     }
 
-    private func valueText(_ v: Double) -> String {
-        if format == "%+.0f" && abs(v) < 0.5 { return "0" }
-        return String(format: format, v)
+    private func reset() {
+        if let onReset = onReset { onReset() } else { value = resetValue }
+    }
+
+    private var valueText: String {
+        if format == "%+.0f" && abs(value) < 0.5 { return "0" }
+        return String(format: format, value)
     }
 }

@@ -1,12 +1,20 @@
 import Foundation
 import CoreImage
 
+/// Facts about the decoded photo that some adjustments need.
+struct RenderContext {
+    var asShotKelvin: Double = 5500
+    var asShotTint: Double = 0
+    var autoHaze = RGBColor(r: 0.8, g: 0.8, b: 0.8)
+}
+
 /// Turns an image plus edit settings into the edited image.
 /// Works the same for the small preview proxy and the full-resolution export.
 enum Pipeline {
-    static func apply(_ s: EditSettings, to input: CIImage) -> CIImage {
+    static func apply(_ s: EditSettings, to input: CIImage, context ctx: RenderContext) -> CIImage {
         var img = geometry(s, input)
-        img = tone(s, img)
+        img = tone(s, img, ctx)
+        img = local(s, img)
         img = detail(s, img)
         return img
     }
@@ -57,9 +65,22 @@ enum Pipeline {
         return img.transformed(by: CGAffineTransform(translationX: -o.x, y: -o.y))
     }
 
+    // MARK: - White balance
+
+    static func whiteBalance(_ img: CIImage, kelvin: Double?, tint: Double?, _ ctx: RenderContext) -> CIImage {
+        guard kelvin != nil || tint != nil else { return img }
+        let k = kelvin ?? ctx.asShotKelvin
+        let t = tint ?? ctx.asShotTint
+        if abs(k - ctx.asShotKelvin) < 1 && abs(t - ctx.asShotTint) < 0.05 { return img }
+        return img.applyingFilter("CITemperatureAndTint", parameters: [
+            "inputNeutral": CIVector(x: CGFloat(k), y: CGFloat(t)),
+            "inputTargetNeutral": CIVector(x: CGFloat(ctx.asShotKelvin), y: CGFloat(ctx.asShotTint)),
+        ])
+    }
+
     // MARK: - Tone and color
 
-    static func tone(_ s: EditSettings, _ input: CIImage) -> CIImage {
+    static func tone(_ s: EditSettings, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
         let extent = input.extent
         var img = input
 
@@ -67,13 +88,10 @@ enum Pipeline {
             img = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: s.exposure])
         }
 
-        if s.temperature != 0 || s.tint != 0 {
-            let neutral = CIVector(x: CGFloat(6500 + s.temperature * 30), y: CGFloat(s.tint * 1.5))
-            let target = CIVector(x: 6500, y: 0)
-            img = img.applyingFilter("CITemperatureAndTint", parameters: [
-                "inputNeutral": neutral,
-                "inputTargetNeutral": target,
-            ])
+        img = whiteBalance(img, kelvin: s.wbKelvin, tint: s.wbTint, ctx)
+
+        if s.dehaze != 0 {
+            img = dehaze(img, amount: s.dehaze / 100, haze: s.hazeColor ?? ctx.autoHaze)
         }
 
         if s.highlights < 0 || s.shadows != 0 {
@@ -85,7 +103,7 @@ enum Pipeline {
             ])
         }
 
-        // Contrast, brightness and curves feel natural in gamma-encoded space.
+        // Contrast, brightness, levels and curves feel natural in gamma-encoded space.
         let needsPerceptual = s.contrast != 0 || s.brightness != 0 || s.highlights > 0 || ToneCube.isNeeded(s)
         if needsPerceptual {
             img = img.applyingFilter("CILinearToSRGBToneCurve")
@@ -110,7 +128,7 @@ enum Pipeline {
             }
 
             if ToneCube.isNeeded(s) {
-                // Whites, Blacks and the RGB / Luma / R / G / B curves in one lookup.
+                // Whites, Blacks, Levels and the RGB / Luma / R / G / B curves in one lookup.
                 img = ToneCube.apply(s, to: img)
             }
 
@@ -130,6 +148,148 @@ enum Pipeline {
         return img.cropped(to: extent)
     }
 
+    /// Removes (or, with a negative amount, adds) a veil of haze of the given color.
+    static func dehaze(_ img: CIImage, amount: Double, haze: RGBColor) -> CIImage {
+        let k = min(0.6, abs(amount) * 0.5)
+        guard k > 0.001 else { return img }
+        var out: CIImage
+        if amount > 0 {
+            let g = CGFloat(1 / (1 - k))
+            out = img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: g, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: g, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: CGFloat(-k * haze.r) * g, y: CGFloat(-k * haze.g) * g,
+                                            z: CGFloat(-k * haze.b) * g, w: 0),
+            ])
+            out = out.applyingFilter("CIColorClamp", parameters: [
+                "inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                "inputMaxComponents": CIVector(x: 64, y: 64, z: 64, w: 1),
+            ])
+            // A little saturation back, haze removal tends to look flat.
+            out = out.applyingFilter("CIVibrance", parameters: ["inputAmount": k * 0.6])
+        } else {
+            let g = CGFloat(1 - k)
+            out = img.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: g, y: 0, z: 0, w: 0),
+                "inputGVector": CIVector(x: 0, y: g, z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: g, w: 0),
+                "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+                "inputBiasVector": CIVector(x: CGFloat(k * haze.r), y: CGFloat(k * haze.g), z: CGFloat(k * haze.b), w: 0),
+            ])
+        }
+        return out.cropped(to: img.extent)
+    }
+
+    // MARK: - Clarity, structure, vignetting
+
+    static func local(_ s: EditSettings, _ input: CIImage) -> CIImage {
+        let extent = input.extent
+        let longSide = max(extent.width, extent.height)
+        var img = input
+
+        if s.clarity != 0 {
+            let c = s.clarity / 100
+            let radius = max(3, 0.015 * longSide)
+            let factor: Double
+            switch s.clarityMethod {
+            case .natural: factor = 0.6
+            case .punch: factor = 0.9
+            case .neutral: factor = 0.45
+            case .classic: factor = 0.7
+            }
+            let enhanced = localContrast(img, amount: c * factor, radius: radius)
+            switch s.clarityMethod {
+            case .natural, .neutral:
+                // Only the lightness changes, colors stay as they were.
+                img = enhanced.applyingFilter("CILuminosityBlendMode", parameters: [
+                    kCIInputBackgroundImageKey: img,
+                ])
+            case .punch:
+                img = enhanced.applyingFilter("CIColorControls", parameters: [
+                    kCIInputSaturationKey: 1 + max(0, c) * 0.15,
+                    kCIInputContrastKey: 1.0,
+                    kCIInputBrightnessKey: 0.0,
+                ])
+            case .classic:
+                img = enhanced
+            }
+            img = img.cropped(to: extent)
+        }
+
+        if s.structure != 0 {
+            let radius = max(1, 0.0025 * longSide)
+            let detail = localContrast(img, amount: s.structure / 100 * 1.2, radius: radius)
+            img = detail.applyingFilter("CILuminosityBlendMode", parameters: [
+                kCIInputBackgroundImageKey: img,
+            ]).cropped(to: extent)
+        }
+
+        if s.vignette != 0 {
+            img = vignette(img, amount: s.vignette / 100, method: s.vignetteMethod)
+        }
+        return img
+    }
+
+    /// Positive: unsharp mask with a large radius. Negative: blends toward a blurred copy.
+    static func localContrast(_ img: CIImage, amount: Double, radius: CGFloat) -> CIImage {
+        let extent = img.extent
+        if amount > 0 {
+            return img.clampedToExtent()
+                .applyingFilter("CIUnsharpMask", parameters: [
+                    kCIInputRadiusKey: radius,
+                    kCIInputIntensityKey: amount,
+                ])
+                .cropped(to: extent)
+        } else {
+            let blurred = img.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius * 0.6])
+                .cropped(to: extent)
+            return img.applyingFilter("CIDissolveTransition", parameters: [
+                kCIInputTargetImageKey: blurred,
+                kCIInputTimeKey: min(1, -amount * 0.7),
+            ]).cropped(to: extent)
+        }
+    }
+
+    static func vignette(_ img: CIImage, amount: Double, method: VignetteMethod) -> CIImage {
+        let e = img.extent
+        let center = CIVector(x: e.midX, y: e.midY)
+        let halfDiag = 0.5 * (e.width * e.width + e.height * e.height).squareRoot()
+        var mask: CIImage
+        switch method {
+        case .ellipticOnCrop:
+            // Circle sized to the width, squashed to the height.
+            let r = 0.5 * e.width * 1.414
+            mask = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(x: 0, y: 0),
+                "inputRadius0": r * 0.45,
+                "inputRadius1": r * 1.0,
+                "inputColor0": CIColor.white,
+                "inputColor1": CIColor.black,
+            ])!.outputImage!
+            mask = mask
+                .transformed(by: CGAffineTransform(scaleX: 1, y: e.height / max(1, e.width)))
+                .transformed(by: CGAffineTransform(translationX: e.midX, y: e.midY))
+        case .circularOnCrop, .circular:
+            let r = method == .circular ? halfDiag * 1.15 : halfDiag
+            mask = CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": center,
+                "inputRadius0": r * 0.4,
+                "inputRadius1": r,
+                "inputColor0": CIColor.white,
+                "inputColor1": CIColor.black,
+            ])!.outputImage!
+        }
+        mask = mask.cropped(to: e)
+        let shaded = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: amount * 2])
+        return img.applyingFilter("CIBlendWithMask", parameters: [
+            kCIInputBackgroundImageKey: shaded,
+            kCIInputMaskImageKey: mask,
+        ]).cropped(to: e)
+    }
+
     // MARK: - Detail
 
     static func detail(_ s: EditSettings, _ input: CIImage) -> CIImage {
@@ -147,5 +307,34 @@ enum Pipeline {
             ])
         }
         return img.cropped(to: extent)
+    }
+
+    // MARK: - Exposure warning
+
+    private static let warningCube: Data = {
+        let n = 32
+        var cube = [Float](repeating: 0, count: n * n * n * 4)
+        var i = 0
+        for b in 0..<n {
+            for g in 0..<n {
+                for r in 0..<n {
+                    let clipped = r == n - 1 || g == n - 1 || b == n - 1
+                    cube[i] = clipped ? 1 : Float(r) / Float(n - 1)
+                    cube[i + 1] = clipped ? 0 : Float(g) / Float(n - 1)
+                    cube[i + 2] = clipped ? 0 : Float(b) / Float(n - 1)
+                    cube[i + 3] = 1
+                    i += 4
+                }
+            }
+        }
+        return cube.withUnsafeBufferPointer { Data(buffer: $0) }
+    }()
+
+    /// Paints clipped highlights red.
+    static func exposureWarning(_ img: CIImage) -> CIImage {
+        img.applyingFilter("CIColorCube", parameters: [
+            "inputCubeDimension": 32,
+            "inputCubeData": warningCube,
+        ])
     }
 }
