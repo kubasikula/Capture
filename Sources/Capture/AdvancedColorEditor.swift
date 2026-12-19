@@ -28,6 +28,9 @@ struct AdvancedColorEditor: View {
                 .help("Pick a color in the photo to add a new range (Esc to stop)")
             }
 
+            Toggle("View selected color range", isOn: $model.viewColorRange)
+                .font(.system(size: 12))
+                .help("Shows the selected range in color and everything else in gray")
             if let i = index {
                 let r = Binding(
                     get: { model.settings.colorAdvanced[i] },

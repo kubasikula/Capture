@@ -68,6 +68,13 @@ struct CaptureApp: App {
                     .keyboardShortcut("k", modifiers: .command)
                     .disabled(!model.hasImage)
                 Divider()
+                Button("Exposure −0.1 EV") { model.settings.exposure = max(-4, ((model.settings.exposure - 0.1) * 100).rounded() / 100) }
+                    .keyboardShortcut("1", modifiers: .command)
+                    .disabled(!model.hasImage)
+                Button("Exposure +0.1 EV") { model.settings.exposure = min(4, ((model.settings.exposure + 0.1) * 100).rounded() / 100) }
+                    .keyboardShortcut("2", modifiers: .command)
+                    .disabled(!model.hasImage)
+                Divider()
                 Button("Reset All Adjustments") { model.resetAll() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(!model.hasImage)
@@ -81,7 +88,7 @@ struct CaptureApp: App {
                 Button("Fit to Window") { model.zoom = nil }
                     .keyboardShortcut("0", modifiers: .command)
                 Button("Actual Size (100 %)") { model.setZoom(1) }
-                    .keyboardShortcut("1", modifiers: .command)
+                    .keyboardShortcut("0", modifiers: [.command, .option])
                 Divider()
                 Picker("Viewer Background", selection: $viewerBackground) {
                     ForEach(ViewerBackground.allCases) { Text($0.rawValue).tag($0) }

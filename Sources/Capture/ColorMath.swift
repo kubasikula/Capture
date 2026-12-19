@@ -102,6 +102,53 @@ enum ColorCube {
         ])
     }
 
+    private static var rangeKey: CustomColorRange?
+    private static var rangeData: Data?
+
+    /// Shows the colors of one range as they are and everything else in gray.
+    static func rangeView(_ range: CustomColorRange, _ image: CIImage) -> CIImage {
+        var r = range
+        r.adjust = HSLAdjust()
+        var data: Data
+        lock.lock()
+        if let k = rangeKey, k == r, let d = rangeData {
+            data = d
+            lock.unlock()
+        } else {
+            lock.unlock()
+            let n = dimension
+            var cube = [Float](repeating: 0, count: n * n * n * 4)
+            var idx = 0
+            let step = 1 / Double(n - 1)
+            for bi in 0..<n {
+                for gi in 0..<n {
+                    for ri in 0..<n {
+                        let red = Double(ri) * step, green = Double(gi) * step, blue = Double(bi) * step
+                        let hsl = HSL.fromRGB(red, green, blue)
+                        let w = r.weight(hue: hsl.h, saturation: hsl.s)
+                        let y = 0.2126 * red + 0.7152 * green + 0.0722 * blue
+                        cube[idx] = Float(y + (red - y) * w)
+                        cube[idx + 1] = Float(y + (green - y) * w)
+                        cube[idx + 2] = Float(y + (blue - y) * w)
+                        cube[idx + 3] = 1
+                        idx += 4
+                    }
+                }
+            }
+            data = cube.withUnsafeBufferPointer { Data(buffer: $0) }
+            lock.lock()
+            rangeKey = r
+            rangeData = data
+            lock.unlock()
+        }
+        let extent = image.extent
+        return image
+            .applyingFilter("CILinearToSRGBToneCurve")
+            .applyingFilter("CIColorCube", parameters: ["inputCubeDimension": dimension, "inputCubeData": data])
+            .applyingFilter("CISRGBToneCurveToLinear")
+            .cropped(to: extent)
+    }
+
     private static func build(_ k: Key) -> Data {
         let n = dimension
         var cube = [Float](repeating: 0, count: n * n * n * 4)

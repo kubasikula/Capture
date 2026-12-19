@@ -1,11 +1,13 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
-enum AdjustPage { case color, exposure, details }
+enum AdjustPage: String { case color, exposure, details }
 
 struct AdjustmentsPanel: View {
     let page: AdjustPage
     @EnvironmentObject var model: AppModel
     @State private var curveChannel: CurveChannel = .rgb
+    @ObservedObject private var order = SectionOrder.shared
 
     var body: some View {
         VStack(spacing: 0) {
@@ -21,10 +23,10 @@ struct AdjustmentsPanel: View {
 
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
-                    switch page {
-                    case .color: colorPage
-                    case .exposure: exposurePage
-                    case .details: detailsPage
+                    ForEach(order.ids(for: page), id: \.self) { id in
+                        section(id)
+                            .environment(\.panelReorder, PanelReorder(id: id, page: page, order: order))
+                            .onDrop(of: [UTType.plainText], delegate: SectionDropDelegate(target: id, page: page, order: order))
                     }
                     infoBlock
                     HStack {
@@ -45,93 +47,154 @@ struct AdjustmentsPanel: View {
         .background(Color(white: 0.14))
     }
 
-    // MARK: - Pages
+    // MARK: - Pages (sections can be reordered by dragging their title)
 
-    private var colorPage: some View {
-        Group {
-            BaseCharacteristicsSection()
-            whiteBalance
-            ColorEditorSection()
-            ColorBalanceSection()
-            BlackWhiteSection()
-            NormalizeSection()
+    static let defaultOrder: [AdjustPage: [String]] = [
+        .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
+        .exposure: ["exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
+        .details: ["detail", "crop", "settings"],
+    ]
+
+    @ViewBuilder private func section(_ id: String) -> some View {
+        switch id {
+        case "base": BaseCharacteristicsSection()
+        case "wb": whiteBalance
+        case "colorEditor": ColorEditorSection()
+        case "colorBalance": ColorBalanceSection()
+        case "bw": BlackWhiteSection()
+        case "normalize": NormalizeSection()
+        case "exposure": exposureSection
+        case "hdr": hdrSection
+        case "levels": levelsSection
+        case "curve": curveSection
+        case "clarity": claritySection
+        case "dehaze": dehazeSection
+        case "vignette": vignetteSection
+        case "detail": detailSection
+        case "crop": cropSection
+        case "settings": settingsSection
+        default: EmptyView()
         }
     }
 
-    private var exposurePage: some View {
-        Group {
-                    PanelSection(title: "Exposure", onReset: {
-                        model.settings.exposure = 0
-                        model.settings.contrast = 0
-                        model.settings.brightness = 0
-                        model.settings.saturation = 0
-                        model.settings.vibrance = 0
-                    }) {
-                        AdjustSlider(title: "Exposure", key: \.exposure, range: -4...4, format: "%+.2f")
-                        AdjustSlider(title: "Contrast", key: \.contrast)
-                        AdjustSlider(title: "Brightness", key: \.brightness)
-                        AdjustSlider(title: "Saturation", key: \.saturation)
-                        AdjustSlider(title: "Vibrance", key: \.vibrance)
-                    }
-                    PanelSection(title: "High Dynamic Range", onReset: {
-                        model.settings.highlights = 0
-                        model.settings.shadows = 0
-                        model.settings.whites = 0
-                        model.settings.blacks = 0
-                    }) {
-                        AdjustSlider(title: "Highlight", key: \.highlights)
-                        AdjustSlider(title: "Shadow", key: \.shadows)
-                        AdjustSlider(title: "White", key: \.whites)
-                        AdjustSlider(title: "Black", key: \.blacks)
-                    }
-                    PanelSection(title: "Levels", onReset: { model.settings.levels = Levels() }) {
-                        LevelsEditor()
-                    }
-                    curveSection
-                    PanelSection(title: "Clarity", onReset: {
-                        model.settings.clarity = 0
-                        model.settings.structure = 0
-                        model.settings.clarityMethod = .natural
-                    }) {
-                        Picker("Method", selection: $model.settings.clarityMethod) {
-                            ForEach(ClarityMethod.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                        AdjustSlider(title: "Clarity", key: \.clarity)
-                        AdjustSlider(title: "Structure", key: \.structure)
-                    }
-                    PanelSection(title: "Dehaze", onReset: {
-                        model.settings.dehaze = 0
-                        model.settings.hazeColor = nil
-                    }) {
-                        AdjustSlider(title: "Amount", key: \.dehaze)
-                        HStack {
-                            Text("Haze Tone").font(.system(size: 12))
-                            Spacer()
-                            Picker("", selection: hazeAuto) {
-                                Text("Auto").tag(true)
-                                Text("Custom").tag(false)
-                            }
-                            .labelsHidden()
-                            .frame(width: 100)
-                            ColorPicker("", selection: hazeColor, supportsOpacity: false)
-                                .labelsHidden()
-                                .disabled(model.settings.hazeColor == nil)
-                        }
-                    }
-                    PanelSection(title: "Vignetting", onReset: {
-                        model.settings.vignette = 0
-                        model.settings.vignetteMethod = .ellipticOnCrop
-                    }) {
-                        AdjustSlider(title: "Amount", key: \.vignette)
-                        Picker("Method", selection: $model.settings.vignetteMethod) {
-                            ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
-                        }
-                    }
+    private var exposureSection: some View {
+        PanelSection(title: "Exposure", onReset: {
+            model.settings.exposure = 0
+            model.settings.contrast = 0
+            model.settings.brightness = 0
+            model.settings.saturation = 0
+            model.settings.vibrance = 0
+        }) {
+            AdjustSlider(title: "Exposure", key: \.exposure, range: -4...4, format: "%+.2f")
+            AdjustSlider(title: "Contrast", key: \.contrast)
+            AdjustSlider(title: "Brightness", key: \.brightness)
+            AdjustSlider(title: "Saturation", key: \.saturation)
+            AdjustSlider(title: "Vibrance", key: \.vibrance)
         }
     }
 
-    private var detailsPage: some View {
-        Group {
+    private var hdrSection: some View {
+        PanelSection(title: "High Dynamic Range", onReset: {
+            model.settings.highlights = 0
+            model.settings.shadows = 0
+            model.settings.whites = 0
+            model.settings.blacks = 0
+        }) {
+            AdjustSlider(title: "Highlight", key: \.highlights)
+            AdjustSlider(title: "Shadow", key: \.shadows)
+            AdjustSlider(title: "White", key: \.whites)
+            AdjustSlider(title: "Black", key: \.blacks)
+        }
+    }
+
+    private var levelsSection: some View {
+        PanelSection(title: "Levels", onReset: { model.settings.levels = Levels() }) {
+            LevelsEditor()
+        }
+    }
+
+    private var claritySection: some View {
+        PanelSection(title: "Clarity", onReset: {
+            model.settings.clarity = 0
+            model.settings.structure = 0
+            model.settings.clarityMethod = .natural
+        }) {
+            Picker("Method", selection: $model.settings.clarityMethod) {
+                ForEach(ClarityMethod.allCases) { Text($0.rawValue).tag($0) }
+            }
+            AdjustSlider(title: "Clarity", key: \.clarity)
+            AdjustSlider(title: "Structure", key: \.structure)
+        }
+    }
+
+    private var dehazeSection: some View {
+        PanelSection(title: "Dehaze", onReset: {
+            model.settings.dehaze = 0
+            model.settings.hazeColor = nil
+        }) {
+            AdjustSlider(title: "Amount", key: \.dehaze)
+            HStack {
+                Text("Haze Tone").font(.system(size: 12))
+                Spacer()
+                Picker("", selection: hazeAuto) {
+                    Text("Auto").tag(true)
+                    Text("Custom").tag(false)
+                }
+                .labelsHidden()
+                .frame(width: 100)
+                ColorPicker("", selection: hazeColor, supportsOpacity: false)
+                    .labelsHidden()
+                    .disabled(model.settings.hazeColor == nil)
+            }
+        }
+    }
+
+    private var vignetteSection: some View {
+        PanelSection(title: "Vignetting", onReset: {
+            model.settings.vignette = 0
+            model.settings.vignetteMethod = .ellipticOnCrop
+        }) {
+            AdjustSlider(title: "Amount", key: \.vignette)
+            Picker("Method", selection: $model.settings.vignetteMethod) {
+                ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
+            }
+        }
+    }
+
+    private var detailSection: some View {
+        PanelSection(title: "Detail", onReset: {
+            model.settings.sharpening = 0
+            model.settings.noiseReduction = 0
+        }) {
+            AdjustSlider(title: "Sharpening", key: \.sharpening, range: 0...100)
+            AdjustSlider(title: "Noise Reduction", key: \.noiseReduction, range: 0...100)
+        }
+    }
+
+    private var cropSection: some View {
+        PanelSection(title: "Crop & Rotate", onReset: model.resetGeometry) {
+            Picker("Aspect", selection: $model.cropAspect) {
+                ForEach(CropAspect.allCases) { Text($0.rawValue).tag($0) }
+            }
+            AdjustSlider(title: "Straighten", key: \.straighten, range: -45...45, format: "%+.1f°")
+            HStack {
+                Button { model.rotate(clockwise: false) } label: { Image(systemName: "rotate.left") }
+                Button { model.rotate(clockwise: true) } label: { Image(systemName: "rotate.right") }
+                Spacer()
+                Button(model.cropMode ? "Done" : "Crop…") { model.cropMode.toggle() }
+            }
+        }
+    }
+
+    private var settingsSection: some View {
+        PanelSection(title: "Settings", onReset: nil, startExpanded: false) {
+            Picker("RAW engine", selection: $model.rawEngine) {
+                ForEach(RawEngine.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Text("If a photo does not open with one engine, Capture tries the other one automatically.")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         }
     }
 
@@ -205,7 +268,7 @@ struct AdjustmentsPanel: View {
                 histogram: curveHistogram
             )
             .frame(height: 230)
-            Text("Click to add a point. Double-click a point or drag it out to remove it.")
+            Text("Click to add a point. Double-click a point or drag it out to remove it. Hold ⌥ for fine moves.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -282,6 +345,7 @@ struct PanelSection<Content: View>: View {
     var accessory: AnyView? = nil
     @ViewBuilder let content: () -> Content
     @State private var expanded: Bool?
+    @Environment(\.panelReorder) private var reorder
 
     var body: some View {
         let isOpen = expanded ?? startExpanded
@@ -302,6 +366,15 @@ struct PanelSection<Content: View>: View {
                 }
                 .buttonStyle(.plain)
                 Spacer()
+                if let r = reorder {
+                    Image(systemName: "line.3.horizontal")
+                        .font(.system(size: 10))
+                        .foregroundColor(Color(white: 0.45))
+                        .frame(width: 18, height: 16)
+                        .contentShape(Rectangle())
+                        .onDrag { NSItemProvider(object: ("capture-section:" + r.id) as NSString) }
+                        .help("Drag to move this tool up or down")
+                }
                 if let accessory = accessory, isOpen { accessory }
                 if let onReset = onReset, isOpen {
                     Button(action: onReset) {
@@ -318,6 +391,16 @@ struct PanelSection<Content: View>: View {
         }
         .padding(10)
         .background(Color(white: 0.17), in: RoundedRectangle(cornerRadius: 8))
+        .contextMenu {
+            if let r = reorder {
+                Button("Move Up") { r.order.step(r.id, by: -1, in: r.page) }
+                Button("Move Down") { r.order.step(r.id, by: 1, in: r.page) }
+                Button("Move to Top") { r.order.step(r.id, by: -100, in: r.page) }
+                Button("Move to Bottom") { r.order.step(r.id, by: 100, in: r.page) }
+                Divider()
+                Button("Restore Default Order") { r.order.reset(r.page) }
+            }
+        }
     }
 }
 
@@ -474,4 +557,94 @@ struct ResettableSlider: View {
             )
         }
     }
+}
+
+// MARK: - Section order
+
+/// The user's order of tool sections in each tab, kept between launches.
+final class SectionOrder: ObservableObject {
+    static let shared = SectionOrder()
+    @Published private var stored: [String: [String]]
+
+    private init() {
+        stored = (UserDefaults.standard.dictionary(forKey: "sectionOrder") as? [String: [String]]) ?? [:]
+    }
+
+    func ids(for page: AdjustPage) -> [String] {
+        let defaults = AdjustmentsPanel.defaultOrder[page] ?? []
+        var ids = (stored[page.rawValue] ?? []).filter { defaults.contains($0) }
+        for d in defaults where !ids.contains(d) {
+            // A section not placed by the user yet goes after its default neighbor.
+            if let i = defaults.firstIndex(of: d), i > 0, let after = ids.firstIndex(of: defaults[i - 1]) {
+                ids.insert(d, at: after + 1)
+            } else {
+                ids.insert(d, at: min(ids.count, defaults.firstIndex(of: d) ?? ids.count))
+            }
+        }
+        return ids
+    }
+
+    private func save(_ ids: [String], for page: AdjustPage) {
+        stored[page.rawValue] = ids
+        UserDefaults.standard.set(stored, forKey: "sectionOrder")
+    }
+
+    /// Puts `id` right before `target`, or after it when moving down.
+    func move(_ id: String, onto target: String, in page: AdjustPage) {
+        var ids = ids(for: page)
+        guard id != target, let from = ids.firstIndex(of: id), let to = ids.firstIndex(of: target) else { return }
+        ids.remove(at: from)
+        let dest = ids.firstIndex(of: target)! + (from < to ? 1 : 0)
+        ids.insert(id, at: dest)
+        withAnimation(.easeInOut(duration: 0.15)) { save(ids, for: page) }
+    }
+
+    func step(_ id: String, by delta: Int, in page: AdjustPage) {
+        var ids = ids(for: page)
+        guard let i = ids.firstIndex(of: id) else { return }
+        let j = min(ids.count - 1, max(0, i + delta))
+        guard i != j else { return }
+        ids.remove(at: i)
+        ids.insert(id, at: j)
+        withAnimation(.easeInOut(duration: 0.15)) { save(ids, for: page) }
+    }
+
+    func reset(_ page: AdjustPage) {
+        withAnimation(.easeInOut(duration: 0.15)) { save(AdjustmentsPanel.defaultOrder[page] ?? [], for: page) }
+    }
+}
+
+struct PanelReorder {
+    let id: String
+    let page: AdjustPage
+    let order: SectionOrder
+}
+
+private struct PanelReorderKey: EnvironmentKey {
+    static let defaultValue: PanelReorder? = nil
+}
+
+extension EnvironmentValues {
+    var panelReorder: PanelReorder? {
+        get { self[PanelReorderKey.self] }
+        set { self[PanelReorderKey.self] = newValue }
+    }
+}
+
+struct SectionDropDelegate: DropDelegate {
+    let target: String
+    let page: AdjustPage
+    let order: SectionOrder
+
+    func performDrop(info: DropInfo) -> Bool {
+        guard let item = info.itemProviders(for: [UTType.plainText]).first else { return false }
+        item.loadObject(ofClass: NSString.self) { obj, _ in
+            guard let text = obj as? String, text.hasPrefix("capture-section:") else { return }
+            let id = String(text.dropFirst("capture-section:".count))
+            DispatchQueue.main.async { order.move(id, onto: target, in: page) }
+        }
+        return true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
 }

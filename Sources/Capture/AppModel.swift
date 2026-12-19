@@ -76,7 +76,13 @@ final class AppModel: ObservableObject {
     @Published var pickMode: PickMode = .none
     @Published var tool: CursorTool = .hand
     @Published var selectedColorRange: ColorRange = .red
-    @Published var selectedAdvancedID: UUID?
+    @Published var selectedAdvancedID: UUID? { didSet { if viewColorRange { scheduleRender() } } }
+    /// Advanced color editor: show only the selected range in color, the rest in gray.
+    @Published var viewColorRange = false { didSet { scheduleRender() } }
+    var viewedRange: CustomColorRange? {
+        guard viewColorRange, let id = selectedAdvancedID else { return nil }
+        return settings.colorAdvanced.first { $0.id == id }
+    }
     /// Color picked as the Normalize target; kept across photos so it can be applied to others.
     @Published var normalizeTarget: RGBColor?
     @Published var levelsTarget: LevelsTarget = .rgb
@@ -200,9 +206,23 @@ final class AppModel: ObservableObject {
     /// Returns true when the key was used as a shortcut.
     private func handleShortcut(_ event: NSEvent) -> Bool {
         let mods = event.modifierFlags.intersection([.command, .option, .control])
-        guard mods.isEmpty, !event.isARepeat || event.keyCode == 53 else { return false }
         guard NSApp.modalWindow == nil, event.window?.isSheet != true, event.window?.attachedSheet == nil else { return false }
         if userIsTyping, let tv = event.window?.firstResponder as? NSTextView, tv.isFieldEditor { return false }
+        // ⌘1 / ⌘2: exposure −/+ 0.1 EV (physical keys, so it works on any keyboard layout).
+        if mods == [.command], !event.modifierFlags.contains(.shift), event.keyCode == 18 || event.keyCode == 19 {
+            guard hasImage else { return true }
+            let step = event.keyCode == 18 ? -0.1 : 0.1
+            settings.exposure = min(4, max(-4, ((settings.exposure + step) * 100).rounded() / 100))
+            return true
+        }
+        guard mods.isEmpty else { return false }
+        // Arrow keys: previous / next photo in the browser.
+        switch event.keyCode {
+        case 123, 126: selectNext(-1); return true  // left, up
+        case 124, 125: selectNext(1); return true   // right, down
+        default: break
+        }
+        guard !event.isARepeat || event.keyCode == 53 else { return false }
         let chars = (event.charactersIgnoringModifiers ?? "").lowercased()
         if event.keyCode == 53 { // Esc
             if fullScreenView { setFullScreenView(false); return true }
@@ -662,13 +682,15 @@ final class AppModel: ObservableObject {
         if cropMode { s.crop = .full }
         let needsBefore = compareMode != .after && !cropMode
         let warn = exposureWarning
+        let rangeView = viewedRange
         if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
             let renderer = Renderer.shared
             let edited = Pipeline.apply(s, to: proxy, context: ctx)
             let clean = renderer.renderForDisplay(edited)
-            let after = warn ? renderer.renderForDisplay(Pipeline.exposureWarning(edited)) : clean
+            var after = warn ? renderer.renderForDisplay(Pipeline.exposureWarning(edited)) : clean
+            if let r = rangeView { after = renderer.renderForDisplay(ColorCube.rangeView(r, edited)) }
             var before: CGImage?
             if needsBefore {
                 before = renderer.renderForDisplay(Pipeline.apply(s.geometryOnly, to: proxy, context: ctx))
@@ -707,6 +729,19 @@ final class AppModel: ObservableObject {
         if let z = Self.zoomSteps.last(where: { $0 < current * 0.99 }), z > fitZoom { setZoom(z) } else { zoom = nil }
     }
 
+    private var zoomDragBase: CGFloat?
+    var isZoomDragging: Bool { zoomDragBase != nil }
+
+    func beginZoomDrag() { zoomDragBase = zoom ?? fitZoom }
+
+    /// Continuous zoom: about 2× for every 150 points dragged to the right.
+    func zoomDrag(by dx: CGFloat) {
+        guard let base = zoomDragBase else { return }
+        setZoom(base * pow(2, dx / 150))
+    }
+
+    func endZoomDrag() { zoomDragBase = nil }
+
     var zoomPercent: Int { Int(((zoom ?? fitZoom) * 100).rounded()) }
 
     /// Width in full-resolution pixels of an edited image whose preview is `w` pixels wide.
@@ -729,6 +764,7 @@ final class AppModel: ObservableObject {
         let gen = detailGeneration
         let s = settings
         let warn = exposureWarning
+        let rangeView = viewedRange
         let work = DispatchWorkItem { [weak self] in
             self?.detailQueue.async {
                 guard let self = self else { return }
@@ -766,6 +802,7 @@ final class AppModel: ObservableObject {
                     img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
                 }
                 if warn { img = Pipeline.exposureWarning(img) }
+                if let r = rangeView { img = ColorCube.rangeView(r, img) }
                 img = Pipeline.toOrigin(img)
                 let cg = Renderer.shared.renderForDisplay(img.cropped(to: CGRect(origin: .zero, size: request.pixels)))
                 DispatchQueue.main.async {

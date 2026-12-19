@@ -84,7 +84,18 @@ struct ViewerView: View {
                             PickerOverlay(imageRect: rect)
                                 .frame(width: geo.size.width, height: geo.size.height)
                         } else if model.tool == .zoom && !model.cropMode {
-                            PickCatcher(cursor: NSEvent.modifierFlags.contains(.option) ? ZoomCursor.zoomOut : ZoomCursor.zoomIn) { loc, flags in
+                            PickCatcher(cursor: NSEvent.modifierFlags.contains(.option) ? ZoomCursor.zoomOut : ZoomCursor.zoomIn,
+                                        onDrag: { start, dx, ended in
+                                // Drag right to zoom in, left to zoom out, around the point where the drag began.
+                                if !model.isZoomDragging {
+                                    let p = CGPoint(x: (start.x - rect.minX) / max(1, rect.width),
+                                                    y: (start.y - rect.minY) / max(1, rect.height))
+                                    model.zoomCenter = CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+                                    model.beginZoomDrag()
+                                }
+                                model.zoomDrag(by: dx)
+                                if ended { model.endZoomDrag() }
+                            }) { loc, flags in
                                 let p = CGPoint(x: (loc.x - rect.minX) / max(1, rect.width),
                                                 y: (loc.y - rect.minY) / max(1, rect.height))
                                 model.zoomCenter = CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))

@@ -254,24 +254,32 @@ enum ZoomCursor {
 /// AppKit view that shows the eyedropper cursor and reports one click.
 struct PickCatcher: NSViewRepresentable {
     var cursor: NSCursor = EyedropperCursor.cursor
+    /// When set, a horizontal drag reports (start point, distance dragged, finished) instead of a click.
+    var onDrag: ((CGPoint, CGFloat, Bool) -> Void)? = nil
     let onClick: (CGPoint, NSEvent.ModifierFlags) -> Void
 
     func makeNSView(context: Context) -> CatcherView {
         let v = CatcherView()
         v.onClick = onClick
+        v.onDrag = onDrag
         v.cursor = cursor
         return v
     }
 
     func updateNSView(_ nsView: CatcherView, context: Context) {
         nsView.onClick = onClick
+        nsView.onDrag = onDrag
         nsView.cursor = cursor
         nsView.window?.invalidateCursorRects(for: nsView)
     }
 
     final class CatcherView: NSView {
         var onClick: ((CGPoint, NSEvent.ModifierFlags) -> Void)?
+        var onDrag: ((CGPoint, CGFloat, Bool) -> Void)?
         var cursor: NSCursor = EyedropperCursor.cursor
+        private var downPoint: CGPoint?
+        private var downFlags: NSEvent.ModifierFlags = []
+        private var dragging = false
         private var area: NSTrackingArea?
 
         override var isFlipped: Bool { true }
@@ -295,7 +303,34 @@ struct PickCatcher: NSViewRepresentable {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
 
         override func mouseDown(with event: NSEvent) {
-            onClick?(convert(event.locationInWindow, from: nil), event.modifierFlags)
+            let p = convert(event.locationInWindow, from: nil)
+            if onDrag == nil {
+                onClick?(p, event.modifierFlags)
+            } else {
+                downPoint = p
+                downFlags = event.modifierFlags
+                dragging = false
+            }
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let start = downPoint, let onDrag = onDrag else { return }
+            let p = convert(event.locationInWindow, from: nil)
+            let dx = p.x - start.x
+            if !dragging && hypot(dx, p.y - start.y) > 3 { dragging = true }
+            if dragging { onDrag(start, dx, false) }
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            guard let start = downPoint else { return }
+            downPoint = nil
+            if dragging {
+                let p = convert(event.locationInWindow, from: nil)
+                onDrag?(start, p.x - start.x, true)
+            } else {
+                onClick?(start, downFlags)
+            }
+            dragging = false
         }
     }
 }

@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 struct HistogramView: View {
     let histogram: Histogram
@@ -88,6 +89,8 @@ struct CurveEditor: View {
     @State private var dragIndex: Int?
     @State private var removing = false
     @State private var lastTap: (index: Int, time: Date)?
+    @State private var grabOffset: CGSize = .zero
+    @State private var hoverIndex: Int?
 
     private let maxPoints = 16
 
@@ -110,20 +113,33 @@ struct CurveEditor: View {
                     Circle()
                         .fill(dragIndex == i ? (removing ? Color.red : Color.accentColor) : color)
                         .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
-                        .frame(width: 10, height: 10)
+                        .frame(width: hoverIndex == i || dragIndex == i ? 13 : 10,
+                               height: hoverIndex == i || dragIndex == i ? 13 : 10)
                         .position(viewPoint(points[i], size))
                         .opacity(dragIndex == i && removing ? 0.5 : 1)
                 }
             }
             .contentShape(Rectangle())
+            .overlay(CurveHoverTracker { loc in
+                hoverIndex = loc.flatMap { hit($0, size) }
+            })
             .gesture(
                 DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if dragIndex == nil {
                             dragIndex = hit(value.startLocation, size) ?? addPoint(at: value.startLocation, size)
+                            if let i = dragIndex, points.indices.contains(i) {
+                                // Keep the point where it is; move it by the mouse movement only.
+                                let v = viewPoint(points[i], size)
+                                grabOffset = CGSize(width: v.x - value.startLocation.x, height: v.y - value.startLocation.y)
+                            }
                         }
                         guard let i = dragIndex else { return }
-                        move(i, to: value.location, size)
+                        // Hold ⌥ (Option) for fine adjustment.
+                        let fine: CGFloat = NSEvent.modifierFlags.contains(.option) ? 0.25 : 1
+                        let loc = CGPoint(x: value.startLocation.x + grabOffset.width + value.translation.width * fine,
+                                          y: value.startLocation.y + grabOffset.height + value.translation.height * fine)
+                        move(i, to: loc, size)
                     }
                     .onEnded { value in
                         defer { dragIndex = nil; removing = false }
@@ -162,7 +178,14 @@ struct CurveEditor: View {
             let d = hypot(v.x - loc.x, v.y - loc.y)
             if d < bestDist { bestDist = d; best = i }
         }
-        return bestDist <= 10 ? best : nil
+        if bestDist <= 16 { return best }
+        // A click on the curve line right next to a point grabs that point too.
+        if let b = best {
+            let v = viewPoint(points[b], size)
+            let curveY = (1 - CGFloat(CurveSpline(points).value(at: Double(loc.x / max(1, size.width))))) * size.height
+            if abs(v.x - loc.x) < 22 && abs(curveY - loc.y) < 10 { return b }
+        }
+        return nil
     }
 
     /// Adds a point on the curve at the clicked horizontal position.
@@ -239,5 +262,35 @@ struct CurveEditor: View {
                 if s == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
             }
         }
+    }
+}
+
+/// Reports the mouse position over the curve without taking clicks (nil when the mouse leaves).
+struct CurveHoverTracker: NSViewRepresentable {
+    let onMove: (CGPoint?) -> Void
+
+    func makeNSView(context: Context) -> TrackerView {
+        let v = TrackerView()
+        v.onMove = onMove
+        return v
+    }
+
+    func updateNSView(_ nsView: TrackerView, context: Context) { nsView.onMove = onMove }
+
+    final class TrackerView: NSView {
+        var onMove: ((CGPoint?) -> Void)?
+        private var area: NSTrackingArea?
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let a = area { removeTrackingArea(a) }
+            let a = NSTrackingArea(rect: bounds, options: [.mouseMoved, .mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a)
+            area = a
+        }
+        override func mouseMoved(with event: NSEvent) { onMove?(convert(event.locationInWindow, from: nil)) }
+        override func mouseExited(with event: NSEvent) { onMove?(nil) }
     }
 }
