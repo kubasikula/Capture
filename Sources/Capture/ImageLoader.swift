@@ -110,27 +110,53 @@ enum ImageLoader {
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 
-    /// A few lines of camera information for the info panel.
-    static func metadataSummary(for url: URL) -> [String] {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
-              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] else { return [] }
-        var lines: [String] = []
-        let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
-        let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
-        if let model = tiff[kCGImagePropertyTIFFModel] as? String {
-            lines.append(model.trimmingCharacters(in: .whitespaces))
+    /// Camera settings for the info line under the histogram.
+    /// Reads EXIF through macOS first and fills gaps with LibRaw.
+    static func shotInfo(for url: URL) -> ShotInfo {
+        var info = ShotInfo()
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any] {
+            let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any] ?? [:]
+            let exif = props[kCGImagePropertyExifDictionary] as? [CFString: Any] ?? [:]
+            let exifAux = props[kCGImagePropertyExifAuxDictionary] as? [CFString: Any] ?? [:]
+            info.camera = (tiff[kCGImagePropertyTIFFModel] as? String)?.trimmingCharacters(in: .whitespaces)
+            info.lens = (exif[kCGImagePropertyExifLensModel] as? String) ?? (exifAux[kCGImagePropertyExifAuxLensModel] as? String)
+            info.aperture = exif[kCGImagePropertyExifFNumber] as? Double
+            info.shutter = exif[kCGImagePropertyExifExposureTime] as? Double
+            info.iso = (exif[kCGImagePropertyExifISOSpeedRatings] as? [Double])?.first
+            info.focalLength = exif[kCGImagePropertyExifFocalLength] as? Double
+            info.exposureBias = exif[kCGImagePropertyExifExposureBiasValue] as? Double
+            info.date = exif[kCGImagePropertyExifDateTimeOriginal] as? String
         }
-        var shot: [String] = []
-        if let f = exif[kCGImagePropertyExifFNumber] as? Double { shot.append(String(format: "f/%.1f", f)) }
-        if let t = exif[kCGImagePropertyExifExposureTime] as? Double {
-            shot.append(t >= 1 ? String(format: "%.1fs", t) : "1/\(Int((1 / t).rounded()))s")
+        if isRaw(url) && (info.shutter == nil || info.aperture == nil || info.iso == nil || info.lens == nil) {
+            LibRawDecoder.fillShotInfo(&info, url: url)
         }
-        if let isoArr = exif[kCGImagePropertyExifISOSpeedRatings] as? [Int], let iso = isoArr.first {
-            shot.append("ISO \(iso)")
-        }
-        if let fl = exif[kCGImagePropertyExifFocalLength] as? Double { shot.append(String(format: "%.0f mm", fl)) }
-        if !shot.isEmpty { lines.append(shot.joined(separator: "  ")) }
-        if let date = exif[kCGImagePropertyExifDateTimeOriginal] as? String { lines.append(date) }
-        return lines
+        return info
     }
+}
+
+struct ShotInfo: Equatable {
+    var camera: String?
+    var lens: String?
+    var aperture: Double?
+    var shutter: Double?
+    var iso: Double?
+    var focalLength: Double?
+    var exposureBias: Double?
+    var date: String?
+
+    var shutterText: String? {
+        guard let t = shutter, t > 0 else { return nil }
+        if t >= 1 { return t == t.rounded() ? "\(Int(t)) s" : String(format: "%.1f s", t) }
+        return "1/\(Int((1 / t).rounded())) s"
+    }
+    var apertureText: String? { aperture.flatMap { $0 > 0 ? String(format: "f/%.1f", $0) : nil } }
+    var isoText: String? { iso.flatMap { $0 > 0 ? "ISO \(Int($0))" : nil } }
+    var focalText: String? { focalLength.flatMap { $0 > 0 ? String(format: "%.0f mm", $0) : nil } }
+    var biasText: String? {
+        guard let b = exposureBias, abs(b) > 0.01 else { return nil }
+        return String(format: "%+.1f EV", b)
+    }
+
+    var isEmpty: Bool { shutter == nil && aperture == nil && iso == nil && focalLength == nil && camera == nil }
 }

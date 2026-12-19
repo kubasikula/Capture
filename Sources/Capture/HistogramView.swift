@@ -48,51 +48,113 @@ struct HistogramView: View {
     }
 }
 
-/// Five-point tone curve. Drag points to shape the curve, double-click to reset.
+/// Shutter, aperture, ISO and focal length, shown under the histogram.
+struct ShotInfoBar: View {
+    let info: ShotInfo
+
+    var body: some View {
+        HStack(spacing: 0) {
+            cell(info.shutterText, icon: "timer")
+            cell(info.apertureText, icon: "camera.aperture")
+            cell(info.isoText, icon: nil)
+            cell(info.focalText, icon: nil)
+            if let bias = info.biasText { cell(bias, icon: nil) }
+        }
+        .font(.system(size: 11, weight: .medium).monospacedDigit())
+        .padding(.vertical, 5)
+        .background(Color(white: 0.07), in: RoundedRectangle(cornerRadius: 6))
+        .opacity(info.isEmpty ? 0.4 : 1)
+    }
+
+    private func cell(_ text: String?, icon: String?) -> some View {
+        HStack(spacing: 3) {
+            if let icon = icon {
+                Image(systemName: icon).font(.system(size: 9)).foregroundColor(.secondary)
+            }
+            Text(text ?? "–")
+        }
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// Tone curve editor.
+/// Click on the curve to add a point, drag to move it.
+/// Double-click a point, or drag it out of the box, to remove it.
 struct CurveEditor: View {
     @Binding var points: [CurvePoint]
+    var color: Color = .white
+    var histogram: [Float] = []
+
     @State private var dragIndex: Int?
+    @State private var removing = false
+    @State private var lastTap: (index: Int, time: Date)?
+
+    private let maxPoints = 16
 
     var body: some View {
         GeometryReader { geo in
             let size = geo.size
             ZStack {
                 RoundedRectangle(cornerRadius: 6).fill(Color(white: 0.08))
+                if !histogram.isEmpty {
+                    histogramPath(size).fill(Color.white.opacity(0.08))
+                }
                 grid(size).stroke(Color.white.opacity(0.08), lineWidth: 1)
                 Path { p in
                     p.move(to: CGPoint(x: 0, y: size.height))
                     p.addLine(to: CGPoint(x: size.width, y: 0))
                 }
                 .stroke(Color.white.opacity(0.15), style: StrokeStyle(lineWidth: 1, dash: [3, 3]))
-                curvePath(size).stroke(Color.white, lineWidth: 1.5)
+                curvePath(size).stroke(color, lineWidth: 1.5)
                 ForEach(points.indices, id: \.self) { i in
                     Circle()
-                        .fill(dragIndex == i ? Color.accentColor : Color.white)
+                        .fill(dragIndex == i ? (removing ? Color.red : Color.accentColor) : color)
+                        .overlay(Circle().stroke(Color.black.opacity(0.6), lineWidth: 1))
                         .frame(width: 10, height: 10)
                         .position(viewPoint(points[i], size))
+                        .opacity(dragIndex == i && removing ? 0.5 : 1)
                 }
             }
             .contentShape(Rectangle())
             .gesture(
-                DragGesture(minimumDistance: 1)
+                DragGesture(minimumDistance: 0)
                     .onChanged { value in
                         if dragIndex == nil {
-                            dragIndex = nearest(to: value.startLocation, size)
+                            dragIndex = hit(value.startLocation, size) ?? addPoint(at: value.startLocation, size)
                         }
                         guard let i = dragIndex else { return }
                         move(i, to: value.location, size)
                     }
-                    .onEnded { _ in dragIndex = nil }
+                    .onEnded { value in
+                        defer { dragIndex = nil; removing = false }
+                        guard let i = dragIndex else { return }
+                        if removing {
+                            remove(i)
+                            return
+                        }
+                        let moved = hypot(value.translation.width, value.translation.height)
+                        if moved < 3 {
+                            if let last = lastTap, last.index == i, Date().timeIntervalSince(last.time) < 0.4 {
+                                remove(i)
+                                lastTap = nil
+                            } else {
+                                lastTap = (i, Date())
+                            }
+                        } else {
+                            lastTap = nil
+                        }
+                    }
             )
-            .onTapGesture(count: 2) { points = EditSettings.defaultCurve }
         }
     }
+
+    private func isEndpoint(_ i: Int) -> Bool { i == 0 || i == points.count - 1 }
 
     private func viewPoint(_ p: CurvePoint, _ size: CGSize) -> CGPoint {
         CGPoint(x: CGFloat(p.x) * size.width, y: (1 - CGFloat(p.y)) * size.height)
     }
 
-    private func nearest(to loc: CGPoint, _ size: CGSize) -> Int? {
+    private func hit(_ loc: CGPoint, _ size: CGSize) -> Int? {
         var best: Int?
         var bestDist = CGFloat.greatestFiniteMagnitude
         for (i, p) in points.enumerated() {
@@ -100,16 +162,43 @@ struct CurveEditor: View {
             let d = hypot(v.x - loc.x, v.y - loc.y)
             if d < bestDist { bestDist = d; best = i }
         }
-        return bestDist < 30 ? best : nil
+        return bestDist <= 10 ? best : nil
+    }
+
+    /// Adds a point on the curve at the clicked horizontal position.
+    private func addPoint(at loc: CGPoint, _ size: CGSize) -> Int? {
+        guard points.count < maxPoints else { return nil }
+        let x = Double(min(max(0, loc.x / size.width), 1))
+        guard let insertAt = points.firstIndex(where: { $0.x > x }), insertAt > 0 else { return nil }
+        if x - points[insertAt - 1].x < 0.02 || points[insertAt].x - x < 0.02 { return nil }
+        let y = min(1, max(0, CurveSpline(points).value(at: x)))
+        var p = points
+        p.insert(CurvePoint(x: x, y: y), at: insertAt)
+        points = p
+        return insertAt
+    }
+
+    private func remove(_ i: Int) {
+        guard !isEndpoint(i), points.indices.contains(i) else { return }
+        var p = points
+        p.remove(at: i)
+        points = p
     }
 
     private func move(_ i: Int, to loc: CGPoint, _ size: CGSize) {
+        guard points.indices.contains(i) else { return }
+        // Dragging a middle point well outside the box marks it for removal.
+        let outside: CGFloat = 24
+        removing = !isEndpoint(i) && (loc.y < -outside || loc.y > size.height + outside
+                                      || loc.x < -outside || loc.x > size.width + outside)
+        if removing { return }
+
         var p = points
         let y = Double(min(max(0, 1 - loc.y / size.height), 1))
         var x = Double(min(max(0, loc.x / size.width), 1))
-        if i == 0 { x = 0 } else if i == p.count - 1 { x = 1 } else {
-            x = min(max(x, p[i - 1].x + 0.02), p[i + 1].x - 0.02)
-        }
+        let lo = i > 0 ? p[i - 1].x + 0.01 : 0
+        let hi = i < p.count - 1 ? p[i + 1].x - 0.01 : 1
+        x = min(max(x, lo), hi)
         p[i] = CurvePoint(x: x, y: y)
         points = p
     }
@@ -125,20 +214,29 @@ struct CurveEditor: View {
         }
     }
 
-    /// Smooth curve through the points (Catmull-Rom), drawn for display.
+    private func histogramPath(_ size: CGSize) -> Path {
+        Path { p in
+            guard histogram.count > 1 else { return }
+            let step = size.width / CGFloat(histogram.count - 1)
+            p.move(to: CGPoint(x: 0, y: size.height))
+            for (i, v) in histogram.enumerated() {
+                p.addLine(to: CGPoint(x: CGFloat(i) * step, y: size.height - CGFloat(v) * size.height * 0.9))
+            }
+            p.addLine(to: CGPoint(x: size.width, y: size.height))
+            p.closeSubpath()
+        }
+    }
+
+    /// The same curve the image uses, sampled for drawing.
     private func curvePath(_ size: CGSize) -> Path {
-        let pts = points.map { viewPoint($0, size) }
+        let spline = CurveSpline(points)
         return Path { path in
-            guard pts.count >= 2 else { return }
-            path.move(to: pts[0])
-            for i in 0..<(pts.count - 1) {
-                let p0 = pts[max(0, i - 1)]
-                let p1 = pts[i]
-                let p2 = pts[i + 1]
-                let p3 = pts[min(pts.count - 1, i + 2)]
-                let c1 = CGPoint(x: p1.x + (p2.x - p0.x) / 6, y: p1.y + (p2.y - p0.y) / 6)
-                let c2 = CGPoint(x: p2.x - (p3.x - p1.x) / 6, y: p2.y - (p3.y - p1.y) / 6)
-                path.addCurve(to: p2, control1: c1, control2: c2)
+            let samples = 128
+            for s in 0...samples {
+                let x = Double(s) / Double(samples)
+                let y = min(1, max(0, spline.value(at: x)))
+                let pt = CGPoint(x: CGFloat(x) * size.width, y: (1 - CGFloat(y)) * size.height)
+                if s == 0 { path.move(to: pt) } else { path.addLine(to: pt) }
             }
         }
     }

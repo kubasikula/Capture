@@ -86,7 +86,7 @@ enum Pipeline {
         }
 
         // Contrast, brightness and curves feel natural in gamma-encoded space.
-        let needsPerceptual = s.contrast != 0 || s.brightness != 0 || s.highlights > 0 || !s.isCurveDefault
+        let needsPerceptual = s.contrast != 0 || s.brightness != 0 || s.highlights > 0 || ToneCube.isNeeded(s)
         if needsPerceptual {
             img = img.applyingFilter("CILinearToSRGBToneCurve")
 
@@ -109,12 +109,9 @@ enum Pipeline {
                 ])
             }
 
-            if !s.isCurveDefault, s.curve.count == 5 {
-                var params: [String: Any] = [:]
-                for (i, p) in s.curve.enumerated() {
-                    params["inputPoint\(i)"] = CIVector(x: CGFloat(p.x), y: CGFloat(p.y))
-                }
-                img = img.applyingFilter("CIToneCurve", parameters: params)
+            if ToneCube.isNeeded(s) {
+                // Whites, Blacks and the RGB / Luma / R / G / B curves in one lookup.
+                img = ToneCube.apply(s, to: img)
             }
 
             img = img.applyingFilter("CISRGBToneCurveToLinear")

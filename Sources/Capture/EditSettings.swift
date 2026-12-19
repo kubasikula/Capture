@@ -22,6 +22,53 @@ struct NormalizedRect: Codable, Equatable {
     }
 }
 
+enum CurveChannel: String, CaseIterable, Identifiable, Codable {
+    case rgb = "RGB"
+    case luma = "Luma"
+    case red = "Red"
+    case green = "Green"
+    case blue = "Blue"
+    var id: String { rawValue }
+}
+
+/// Tone curves. Each one is a list of points with ascending x, at least two.
+struct ToneCurves: Codable, Equatable {
+    static let identity: [CurvePoint] = [CurvePoint(x: 0, y: 0), CurvePoint(x: 1, y: 1)]
+
+    var rgb: [CurvePoint] = ToneCurves.identity
+    var luma: [CurvePoint] = ToneCurves.identity
+    var red: [CurvePoint] = ToneCurves.identity
+    var green: [CurvePoint] = ToneCurves.identity
+    var blue: [CurvePoint] = ToneCurves.identity
+
+    subscript(channel: CurveChannel) -> [CurvePoint] {
+        get {
+            switch channel {
+            case .rgb: return rgb
+            case .luma: return luma
+            case .red: return red
+            case .green: return green
+            case .blue: return blue
+            }
+        }
+        set {
+            switch channel {
+            case .rgb: rgb = newValue
+            case .luma: luma = newValue
+            case .red: red = newValue
+            case .green: green = newValue
+            case .blue: blue = newValue
+            }
+        }
+    }
+
+    static func isIdentity(_ points: [CurvePoint]) -> Bool {
+        points.allSatisfy { abs($0.x - $0.y) < 0.0005 }
+    }
+
+    var isDefault: Bool { CurveChannel.allCases.allSatisfy { ToneCurves.isIdentity(self[$0]) } }
+}
+
 /// Every adjustment the user can make. Stored separately from the original file,
 /// which is never modified.
 struct EditSettings: Codable, Equatable {
@@ -31,6 +78,8 @@ struct EditSettings: Codable, Equatable {
     var contrast: Double = 0        // -100...100
     var highlights: Double = 0      // -100...100
     var shadows: Double = 0         // -100...100
+    var whites: Double = 0          // -100...100
+    var blacks: Double = 0          // -100...100
 
     // White balance (relative to the camera's as-shot balance)
     var temperature: Double = 0     // -100...100
@@ -44,23 +93,38 @@ struct EditSettings: Codable, Equatable {
     var sharpening: Double = 0      // 0...100
     var noiseReduction: Double = 0  // 0...100
 
-    // Tone curve (5 points, x ascending)
-    var curve: [CurvePoint] = EditSettings.defaultCurve
+    // Tone curves
+    var curves = ToneCurves()
 
     // Geometry
     var rotationSteps: Int = 0      // quarter turns clockwise, 0...3
     var straighten: Double = 0      // degrees, -45...45
     var crop: NormalizedRect = .full
 
-    static let defaultCurve: [CurvePoint] = [
-        CurvePoint(x: 0, y: 0),
-        CurvePoint(x: 0.25, y: 0.25),
-        CurvePoint(x: 0.5, y: 0.5),
-        CurvePoint(x: 0.75, y: 0.75),
-        CurvePoint(x: 1, y: 1),
-    ]
+    init() {}
 
-    var isCurveDefault: Bool { curve == EditSettings.defaultCurve }
+    /// Missing keys fall back to defaults, so edits saved by older versions still load.
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func d(_ key: CodingKeys) -> Double { (try? c.decodeIfPresent(Double.self, forKey: key)) ?? 0 }
+        exposure = d(.exposure)
+        brightness = d(.brightness)
+        contrast = d(.contrast)
+        highlights = d(.highlights)
+        shadows = d(.shadows)
+        whites = d(.whites)
+        blacks = d(.blacks)
+        temperature = d(.temperature)
+        tint = d(.tint)
+        saturation = d(.saturation)
+        vibrance = d(.vibrance)
+        sharpening = d(.sharpening)
+        noiseReduction = d(.noiseReduction)
+        curves = (try? c.decodeIfPresent(ToneCurves.self, forKey: .curves)) ?? ToneCurves()
+        rotationSteps = (try? c.decodeIfPresent(Int.self, forKey: .rotationSteps)) ?? 0
+        straighten = d(.straighten)
+        crop = (try? c.decodeIfPresent(NormalizedRect.self, forKey: .crop)) ?? .full
+    }
 
     /// The same settings with tonal and color edits removed but geometry kept.
     /// Used for the "Before" view.

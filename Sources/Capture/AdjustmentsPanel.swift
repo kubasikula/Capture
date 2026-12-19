@@ -2,12 +2,14 @@ import SwiftUI
 
 struct AdjustmentsPanel: View {
     @EnvironmentObject var model: AppModel
+    @State private var curveChannel: CurveChannel = .rgb
 
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 10) {
                 HistogramView(histogram: model.histogram)
                     .frame(height: 110)
+                ShotInfoBar(info: model.shotInfo)
                 infoBlock
 
                 PanelSection(title: "Light", onReset: resetLight) {
@@ -16,6 +18,8 @@ struct AdjustmentsPanel: View {
                     AdjustSlider(title: "Contrast", key: \.contrast)
                     AdjustSlider(title: "Highlights", key: \.highlights)
                     AdjustSlider(title: "Shadows", key: \.shadows)
+                    AdjustSlider(title: "Whites", key: \.whites)
+                    AdjustSlider(title: "Blacks", key: \.blacks)
                 }
 
                 PanelSection(title: "White Balance", onReset: {
@@ -36,9 +40,29 @@ struct AdjustmentsPanel: View {
                     AdjustSlider(title: "Vibrance", key: \.vibrance)
                 }
 
-                PanelSection(title: "Curve", onReset: { model.settings.curve = EditSettings.defaultCurve }) {
-                    CurveEditor(points: $model.settings.curve)
-                        .frame(height: 220)
+                PanelSection(title: "Curve", onReset: {
+                    model.settings.curves[curveChannel] = ToneCurves.identity
+                }) {
+                    Picker("Channel", selection: $curveChannel) {
+                        ForEach(CurveChannel.allCases) { ch in
+                            Text(ch.rawValue).tag(ch)
+                        }
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    CurveEditor(
+                        points: Binding(
+                            get: { model.settings.curves[curveChannel] },
+                            set: { model.settings.curves[curveChannel] = $0 }
+                        ),
+                        color: curveColor,
+                        histogram: curveHistogram
+                    )
+                    .frame(height: 230)
+                    Text("Click to add a point. Double-click a point or drag it out to remove it.")
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
 
                 PanelSection(title: "Detail", onReset: {
@@ -91,11 +115,13 @@ struct AdjustmentsPanel: View {
 
     private var infoBlock: some View {
         VStack(alignment: .leading, spacing: 2) {
-            ForEach(model.metadata, id: \.self) { line in
-                Text(line)
+            if let camera = model.shotInfo.camera {
+                Text([camera, model.shotInfo.lens].compactMap { $0 }.joined(separator: "  ·  "))
+                    .lineLimit(2)
             }
             if model.pixelSize != .zero {
-                Text("\(Int(model.pixelSize.width)) × \(Int(model.pixelSize.height))  ·  \(model.engineName)")
+                Text("\(Int(model.pixelSize.width)) × \(Int(model.pixelSize.height))  ·  \(model.engineName)"
+                     + (model.shotInfo.date.map { "  ·  \($0)" } ?? ""))
             }
         }
         .font(.caption)
@@ -103,7 +129,27 @@ struct AdjustmentsPanel: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private var curveColor: Color {
+        switch curveChannel {
+        case .rgb, .luma: return .white
+        case .red: return Color(red: 1, green: 0.4, blue: 0.4)
+        case .green: return Color(red: 0.4, green: 0.9, blue: 0.5)
+        case .blue: return Color(red: 0.45, green: 0.6, blue: 1)
+        }
+    }
+
+    private var curveHistogram: [Float] {
+        switch curveChannel {
+        case .rgb, .luma: return model.histogram.luma
+        case .red: return model.histogram.red
+        case .green: return model.histogram.green
+        case .blue: return model.histogram.blue
+        }
+    }
+
     private func resetLight() {
+        model.settings.whites = 0
+        model.settings.blacks = 0
         model.settings.exposure = 0
         model.settings.brightness = 0
         model.settings.contrast = 0

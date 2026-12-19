@@ -77,6 +77,37 @@ enum LibRawDecoder {
         return CIImage(cgImage: cg)
     }
 
+    /// Reads camera settings without decoding the image.
+    static func fillShotInfo(_ info: inout ShotInfo, url: URL) {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let raw = libraw_init(0) else { return }
+        defer { libraw_close(raw) }
+        guard libraw_open_file(raw, url.path) == 0 else { return }
+        let other = raw.pointee.other
+        if info.shutter == nil, other.shutter > 0 { info.shutter = Double(other.shutter) }
+        if info.aperture == nil, other.aperture > 0 { info.aperture = Double(other.aperture) }
+        if info.iso == nil, other.iso_speed > 0 { info.iso = Double(other.iso_speed) }
+        if info.focalLength == nil, other.focal_len > 0 { info.focalLength = Double(other.focal_len) }
+        if info.camera == nil {
+            let model = string(from: raw.pointee.idata.model)
+            if !model.isEmpty { info.camera = model }
+        }
+        if info.lens == nil {
+            var lens = string(from: raw.pointee.lens.Lens)
+            if lens.isEmpty { lens = string(from: raw.pointee.lens.makernotes.Lens) }
+            if !lens.isEmpty { info.lens = lens }
+        }
+    }
+
+    /// Converts a fixed-size C char array (imported as a tuple) to a String.
+    private static func string<T>(from tuple: T) -> String {
+        var copy = tuple
+        return withUnsafeBytes(of: &copy) { buf in
+            String(decoding: buf.prefix(while: { $0 != 0 }), as: UTF8.self)
+        }.trimmingCharacters(in: .whitespaces)
+    }
+
     private static func message(_ code: Int32) -> String {
         if let c = libraw_strerror(code) {
             return String(cString: c)

@@ -30,7 +30,7 @@ final class AppModel: ObservableObject {
     @Published private(set) var histogram = Histogram()
     @Published private(set) var isLoading = false
     @Published private(set) var engineName = ""
-    @Published private(set) var metadata: [String] = []
+    @Published private(set) var shotInfo = ShotInfo()
     @Published private(set) var pixelSize: CGSize = .zero
     @Published var errorMessage: String?
 
@@ -128,7 +128,7 @@ final class AppModel: ObservableObject {
         let engine = rawEngine
         loadQueue.async { [weak self] in
             let result = Result { try ImageLoader.load(url: url, preferred: engine) }
-            let meta = ImageLoader.metadataSummary(for: url)
+            let meta = ImageLoader.shotInfo(for: url)
             DispatchQueue.main.async {
                 guard let self = self, token == self.loadToken else { return }
                 self.isLoading = false
@@ -137,7 +137,7 @@ final class AppModel: ObservableObject {
                     self.loaded = image
                     self.engineName = image.engine
                     self.pixelSize = image.pixelSize
-                    self.metadata = meta
+                    self.shotInfo = meta
                     self.undoStack.removeAll()
                     self.redoStack.removeAll()
                     self.suppressHistory = true
@@ -159,7 +159,7 @@ final class AppModel: ObservableObject {
         beforeImage = nil
         histogram = Histogram()
         engineName = ""
-        metadata = []
+        shotInfo = ShotInfo()
         pixelSize = .zero
     }
 
