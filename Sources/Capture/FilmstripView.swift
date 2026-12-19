@@ -88,7 +88,6 @@ struct FilmstripView: View {
                     }
                 }
             }
-        }
             Divider()
             KeywordsBox()
         }
