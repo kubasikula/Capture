@@ -4,14 +4,20 @@ import AppKit
 final class ThumbnailCache {
     static let shared = ThumbnailCache()
     private let cache = NSCache<NSURL, NSImage>()
-    private let queue = DispatchQueue(label: "capture.thumbs", qos: .utility, attributes: .concurrent)
+    private let queue: OperationQueue = {
+        let q = OperationQueue()
+        q.maxConcurrentOperationCount = 3
+        q.qualityOfService = .utility
+        return q
+    }()
 
+    /// Calls back on the main thread with the thumbnail, or nil if none could be made.
     func image(for url: URL, completion: @escaping (NSImage?) -> Void) {
         if let img = cache.object(forKey: url as NSURL) {
             completion(img)
             return
         }
-        queue.async {
+        queue.addOperation {
             let img = ImageLoader.thumbnail(for: url)
             if let img = img { self.cache.setObject(img, forKey: url as NSURL) }
             DispatchQueue.main.async { completion(img) }
@@ -80,6 +86,7 @@ struct ThumbnailCell: View {
     let rating: Int
     let onRate: (Int) -> Void
     @State private var image: NSImage?
+    @State private var failed = false
 
     var body: some View {
         VStack(spacing: 4) {
@@ -89,6 +96,8 @@ struct ThumbnailCell: View {
                     Image(nsImage: image)
                         .resizable()
                         .aspectRatio(contentMode: .fit)
+                } else if failed {
+                    Image(systemName: "photo").font(.system(size: 22)).foregroundColor(.secondary)
                 } else {
                     ProgressView().controlSize(.small)
                 }
@@ -121,7 +130,11 @@ struct ThumbnailCell: View {
         )
         .contentShape(Rectangle())
         .onAppear {
-            ThumbnailCache.shared.image(for: url) { self.image = $0 }
+            guard image == nil else { return }
+            ThumbnailCache.shared.image(for: url) { img in
+                self.image = img
+                self.failed = img == nil
+            }
         }
     }
 }

@@ -360,18 +360,8 @@ struct ValueSlider: View {
                 .contentShape(Rectangle())
                 .onTapGesture(count: 2) { reset() }
                 .help("Double-click to reset")
-            Slider(value: $value, in: range)
-                .controlSize(.mini)
-                .background(
-                    Group {
-                        if let colors = track {
-                            LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing)
-                                .frame(height: 3)
-                                .clipShape(Capsule())
-                                .opacity(0.8)
-                        }
-                    }
-                )
+            ResettableSlider(value: $value, range: range, resetValue: resetValue, track: track, onReset: reset)
+                .frame(height: 16)
             Text(valueText)
                 .font(.system(size: 11).monospacedDigit())
                 .foregroundColor(abs(value - resetValue) < 0.0001 ? .secondary : .primary)
@@ -387,5 +377,84 @@ struct ValueSlider: View {
     private var valueText: String {
         if format == "%+.0f" && abs(value) < 0.5 { return "0" }
         return String(format: format, value)
+    }
+}
+
+/// Slider drawn by Capture: click or drag to set, double-click anywhere on it to reset.
+struct ResettableSlider: View {
+    @Binding var value: Double
+    let range: ClosedRange<Double>
+    let resetValue: Double
+    let track: [Color]?
+    let onReset: () -> Void
+
+    @State private var grabOffset: CGFloat?
+    @State private var lastClick: Date?
+
+    var body: some View {
+        GeometryReader { geo in
+            let w = geo.size.width
+            let knob: CGFloat = 12
+            let usable = max(1, w - knob)
+            let fraction = CGFloat((value - range.lowerBound) / (range.upperBound - range.lowerBound))
+            let x = knob / 2 + min(1, max(0, fraction)) * usable
+            let zeroFraction = CGFloat((min(max(resetValue, range.lowerBound), range.upperBound) - range.lowerBound)
+                                       / (range.upperBound - range.lowerBound))
+            let zx = knob / 2 + zeroFraction * usable
+            ZStack(alignment: .leading) {
+                Group {
+                    if let colors = track {
+                        LinearGradient(colors: colors, startPoint: .leading, endPoint: .trailing).opacity(0.75)
+                    } else {
+                        Color(white: 0.32)
+                    }
+                }
+                .frame(height: 3)
+                .clipShape(Capsule())
+                .padding(.horizontal, knob / 2)
+                if track == nil {
+                    Rectangle()
+                        .fill(Color(white: 0.75))
+                        .frame(width: abs(x - zx), height: 3)
+                        .offset(x: min(x, zx))
+                }
+                Circle()
+                    .fill(Color(white: 0.85))
+                    .overlay(Circle().stroke(Color.black.opacity(0.4), lineWidth: 0.5))
+                    .frame(width: knob, height: knob)
+                    .offset(x: x - knob / 2)
+            }
+            .frame(width: w, height: geo.size.height)
+            .contentShape(Rectangle())
+            .gesture(
+                DragGesture(minimumDistance: 0)
+                    .onChanged { v in
+                        if grabOffset == nil {
+                            // Grabbing the knob keeps it under the pointer; clicking the track jumps there.
+                            grabOffset = abs(v.startLocation.x - x) <= knob ? v.startLocation.x - x : 0
+                        }
+                        let px = v.location.x - (grabOffset ?? 0)
+                        let f = Double(min(1, max(0, (px - knob / 2) / usable)))
+                        let moved = abs(v.translation.width) > 1
+                        if moved || grabOffset == 0 {
+                            value = range.lowerBound + f * (range.upperBound - range.lowerBound)
+                        }
+                    }
+                    .onEnded { v in
+                        grabOffset = nil
+                        if abs(v.translation.width) < 2 && abs(v.translation.height) < 2 {
+                            let now = Date()
+                            if let last = lastClick, now.timeIntervalSince(last) < 0.35 {
+                                onReset()
+                                lastClick = nil
+                            } else {
+                                lastClick = now
+                            }
+                        } else {
+                            lastClick = nil
+                        }
+                    }
+            )
+        }
     }
 }

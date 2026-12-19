@@ -14,18 +14,64 @@ func fittedRect(imageSize: CGSize, in container: CGSize, padding: CGFloat = 16) 
     )
 }
 
+enum ViewerBackground: String, CaseIterable, Identifiable {
+    case black = "Black"
+    case darkest = "Dark Gray"
+    case dark = "Gray 25 %"
+    case mid = "Gray 50 %"
+    case light = "Gray 75 %"
+    case white = "White"
+    var id: String { rawValue }
+    var gray: Double {
+        switch self {
+        case .black: return 0
+        case .darkest: return 0.09
+        case .dark: return 0.25
+        case .mid: return 0.5
+        case .light: return 0.75
+        case .white: return 1
+        }
+    }
+}
+
+/// What part of the photo the viewer shows sharply at the current zoom.
+struct DetailRequest: Equatable {
+    var region: CGRect      // normalized, top-left origin
+    var pixels: CGSize
+}
+
 struct ViewerView: View {
     @EnvironmentObject var model: AppModel
+    @AppStorage("viewerBackground") private var background: ViewerBackground = .darkest
+    @State private var panStart: CGPoint?
+    @State private var lastClick: Date?
+    @State private var pinchStart: CGFloat?
+
+    private var backing: CGFloat { NSScreen.main?.backingScaleFactor ?? 1 }
 
     var body: some View {
         ZStack {
-            Color(white: 0.09)
+            Color(white: background.gray)
             if let after = model.afterImage {
                 GeometryReader { geo in
                     let size = CGSize(width: after.width, height: after.height)
-                    let rect = fittedRect(imageSize: size, in: geo.size)
+                    let fit = fittedRect(imageSize: size, in: geo.size)
+                    let rect = zoomedRect(fit: fit, imageSize: size, view: geo.size)
                     ZStack(alignment: .topLeading) {
                         content(after: after, rect: rect)
+                        if let detail = model.detail, model.zoom != nil, !model.cropMode,
+                           model.compareMode == .after, let r = detailViewRect(detail.region, in: rect) {
+                            Image(decorative: detail.image, scale: 1)
+                                .resizable()
+                                .interpolation(.high)
+                                .frame(width: r.width, height: r.height)
+                                .offset(x: r.minX, y: r.minY)
+                        }
+                        // Pan, double-click and pinch.
+                        Color.clear
+                            .contentShape(Rectangle())
+                            .gesture(panGesture(rect: rect, fit: fit, view: geo.size))
+                            .simultaneousGesture(pinchGesture(fit: fit))
                         MouseTrackingView { loc in
                             model.hoverAt(loc.map {
                                 CGPoint(x: ($0.x - rect.minX) / max(1, rect.width),
@@ -41,9 +87,13 @@ struct ViewerView: View {
                         } else if model.compareMode == .split, model.beforeImage != nil {
                             SplitHandle(imageRect: rect)
                         }
+                        DetailRequester(request: detailRequest(rect: rect, view: geo.size, proxySize: size))
                     }
                     .frame(width: geo.size.width, height: geo.size.height, alignment: .topLeading)
+                    .clipped()
                     .coordinateSpace(name: "viewer")
+                    .onAppear { model.fitZoom = fitZoom(fit) }
+                    .onChange(of: fit) { model.fitZoom = fitZoom($0) }
                 }
                 .overlay(alignment: .topLeading) { badge }
                 .overlay(alignment: .bottom) {
@@ -53,7 +103,7 @@ struct ViewerView: View {
                 emptyState
             }
 
-            if model.isLoading {
+            if model.isLoading || model.isLoadingDetail {
                 if model.afterImage == nil {
                     ProgressView("Decoding RAW…")
                         .padding(16)
@@ -64,7 +114,8 @@ struct ViewerView: View {
                             Spacer()
                             HStack(spacing: 6) {
                                 ProgressView().controlSize(.small)
-                                Text("Preview · decoding RAW…").font(.caption)
+                                Text(model.isLoading ? "Preview · decoding RAW…" : "Loading full resolution…")
+                                    .font(.caption)
                             }
                             .padding(.horizontal, 10).padding(.vertical, 5)
                             .background(.ultraThinMaterial, in: Capsule())
@@ -84,6 +135,107 @@ struct ViewerView: View {
                 }
             }
         }
+        .contextMenu {
+            Button("Fit") { model.zoom = nil }
+            Button("100 %") { model.setZoom(1) }
+            Divider()
+            Picker("Background", selection: $background) {
+                ForEach(ViewerBackground.allCases) { Text($0.rawValue).tag($0) }
+            }
+        }
+    }
+
+    // MARK: - Zoom geometry
+
+    /// Image pixels shown per screen pixel when the photo fits the window.
+    private func fitZoom(_ fit: CGRect) -> CGFloat {
+        let fullWidth = model.fullWidth(forProxyWidth: CGFloat(model.afterImage?.width ?? 1))
+        return fit.width * backing / max(1, fullWidth)
+    }
+
+    private func zoomedRect(fit: CGRect, imageSize: CGSize, view: CGSize) -> CGRect {
+        guard let zoom = model.zoom, !model.cropMode else { return fit }
+        let fullWidth = model.fullWidth(forProxyWidth: imageSize.width)
+        let w = fullWidth * zoom / backing
+        let h = w * imageSize.height / max(1, imageSize.width)
+        var c = model.zoomCenter
+        // Keep the photo covering the view when it is larger than the view.
+        if w > view.width {
+            let half = view.width / 2 / w
+            c.x = min(max(c.x, half), 1 - half)
+        } else { c.x = 0.5 }
+        if h > view.height {
+            let half = view.height / 2 / h
+            c.y = min(max(c.y, half), 1 - half)
+        } else { c.y = 0.5 }
+        return CGRect(x: view.width / 2 - c.x * w, y: view.height / 2 - c.y * h, width: w, height: h)
+    }
+
+    private func detailRequest(rect: CGRect, view: CGSize, proxySize: CGSize) -> DetailRequest? {
+        guard model.zoom != nil, !model.cropMode, rect.width * backing > proxySize.width * 1.05 else { return nil }
+        let visible = rect.intersection(CGRect(origin: .zero, size: view))
+        guard !visible.isEmpty else { return nil }
+        let region = CGRect(x: (visible.minX - rect.minX) / rect.width,
+                            y: (visible.minY - rect.minY) / rect.height,
+                            width: visible.width / rect.width,
+                            height: visible.height / rect.height)
+        return DetailRequest(region: region,
+                             pixels: CGSize(width: (visible.width * backing).rounded(), height: (visible.height * backing).rounded()))
+    }
+
+    private func detailViewRect(_ region: CGRect, in rect: CGRect) -> CGRect? {
+        CGRect(x: rect.minX + region.minX * rect.width, y: rect.minY + region.minY * rect.height,
+               width: region.width * rect.width, height: region.height * rect.height)
+    }
+
+    // MARK: - Gestures
+
+    private func panGesture(rect: CGRect, fit: CGRect, view: CGSize) -> some Gesture {
+        DragGesture(minimumDistance: 0, coordinateSpace: .named("viewer"))
+            .onChanged { v in
+                guard model.zoom != nil else { return }
+                if panStart == nil { panStart = model.zoomCenter }
+                guard let start = panStart else { return }
+                model.zoomCenter = CGPoint(x: start.x - v.translation.width / max(1, rect.width),
+                                           y: start.y - v.translation.height / max(1, rect.height))
+            }
+            .onEnded { v in
+                // Keep the stored center inside the allowed range.
+                if model.zoom != nil {
+                    let w = rect.width, h = rect.height
+                    var c = model.zoomCenter
+                    c.x = w > view.width ? min(max(c.x, view.width / 2 / w), 1 - view.width / 2 / w) : 0.5
+                    c.y = h > view.height ? min(max(c.y, view.height / 2 / h), 1 - view.height / 2 / h) : 0.5
+                    model.zoomCenter = c
+                }
+                panStart = nil
+                guard abs(v.translation.width) < 3, abs(v.translation.height) < 3 else { lastClick = nil; return }
+                let now = Date()
+                if let last = lastClick, now.timeIntervalSince(last) < 0.35 {
+                    lastClick = nil
+                    // Double-click: fit <-> 100 % at the clicked point.
+                    if model.zoom == nil {
+                        let p = CGPoint(x: (v.location.x - rect.minX) / max(1, rect.width),
+                                        y: (v.location.y - rect.minY) / max(1, rect.height))
+                        model.zoomCenter = CGPoint(x: min(max(p.x, 0), 1), y: min(max(p.y, 0), 1))
+                        model.setZoom(1)
+                    } else {
+                        model.zoom = nil
+                    }
+                } else {
+                    lastClick = now
+                }
+            }
+    }
+
+    private func pinchGesture(fit: CGRect) -> some Gesture {
+        MagnificationGesture()
+            .onChanged { m in
+                if pinchStart == nil { pinchStart = model.zoom ?? model.fitZoom }
+                guard let start = pinchStart else { return }
+                model.setZoom(start * m)
+            }
+            .onEnded { _ in pinchStart = nil }
     }
 
     @ViewBuilder
@@ -201,5 +353,19 @@ struct StraightenBar: View {
         }
         .padding(.horizontal, 14).padding(.vertical, 8)
         .background(.ultraThinMaterial, in: Capsule())
+    }
+}
+
+/// Invisible helper that tells the model which part of the photo to render sharply.
+struct DetailRequester: View {
+    @EnvironmentObject var model: AppModel
+    let request: DetailRequest?
+
+    var body: some View {
+        Color.clear
+            .frame(width: 0, height: 0)
+            .allowsHitTesting(false)
+            .onAppear { model.requestDetail(request) }
+            .onChange(of: request) { model.requestDetail($0) }
     }
 }

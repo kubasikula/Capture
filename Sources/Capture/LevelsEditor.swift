@@ -6,7 +6,7 @@ struct LevelsEditor: View {
     @State private var dragging: Handle?
     @State private var dragStart: LevelsChannel?
 
-    enum Handle { case black, mid, white }
+    enum Handle { case black, mid, white, outBlack, outWhite }
 
     private var target: LevelsTarget { model.levelsTarget }
 
@@ -35,10 +35,13 @@ struct LevelsEditor: View {
                 ZStack(alignment: .topLeading) {
                     RoundedRectangle(cornerRadius: 4).fill(Color(white: 0.08))
                     histogramPath(CGSize(width: w, height: h - 12))
+                        .offset(y: 0)
                         .fill(histogramColor.opacity(0.35))
                     marker(x: CGFloat(channel.inBlack) * w, h: h, fill: .black)
                     marker(x: CGFloat(midPosition) * w, h: h, fill: Color(white: 0.5))
                     marker(x: CGFloat(channel.inWhite) * w, h: h, fill: .white)
+                    topMarker(x: CGFloat(channel.outBlack) * w, fill: .black)
+                    topMarker(x: CGFloat(channel.outWhite) * w, fill: .white)
                 }
                 .contentShape(Rectangle())
                 .gesture(
@@ -46,7 +49,8 @@ struct LevelsEditor: View {
                         .onChanged { v in
                             if dragging == nil {
                                 dragStart = channel
-                                dragging = nearestHandle(to: v.startLocation.x / max(1, w))
+                                let x = v.startLocation.x / max(1, w)
+                                dragging = v.startLocation.y < 16 ? nearestOutputHandle(to: x) : nearestHandle(to: x)
                             }
                             move(to: Double(min(max(0, v.location.x / max(1, w)), 1)))
                         }
@@ -137,6 +141,20 @@ struct LevelsEditor: View {
         .offset(x: x - 6)
     }
 
+    /// Output handle: a triangle pointing down from the top edge.
+    private func topMarker(x: CGFloat, fill: Color) -> some View {
+        let shape = Path { p in
+            p.move(to: CGPoint(x: 0, y: 1))
+            p.addLine(to: CGPoint(x: 12, y: 1))
+            p.addLine(to: CGPoint(x: 6, y: 11))
+            p.closeSubpath()
+        }
+        return shape.fill(fill)
+            .overlay(shape.stroke(Color(white: 0.7), lineWidth: 0.5))
+            .frame(width: 12, height: 12)
+            .offset(x: x - 6)
+    }
+
     private var histogramColor: Color {
         switch target {
         case .rgb: return .white
@@ -180,6 +198,10 @@ struct LevelsEditor: View {
         return candidates.min { abs($0.1 - x) < abs($1.1 - x) }!.0
     }
 
+    private func nearestOutputHandle(to x: Double) -> Handle {
+        abs(channel.outBlack - x) <= abs(channel.outWhite - x) ? .outBlack : .outWhite
+    }
+
     private func move(to x: Double) {
         guard let handle = dragging else { return }
         var c = channel
@@ -188,6 +210,10 @@ struct LevelsEditor: View {
             c.inBlack = min(x, c.inWhite - 0.02)
         case .white:
             c.inWhite = max(x, c.inBlack + 0.02)
+        case .outBlack:
+            c.outBlack = min(x, c.outWhite - 0.02)
+        case .outWhite:
+            c.outWhite = max(x, c.outBlack + 0.02)
         case .mid:
             let t = min(0.98, max(0.02, (x - c.inBlack) / max(0.001, c.inWhite - c.inBlack)))
             c.gamma = min(9.99, max(0.1, log(t) / log(0.5)))

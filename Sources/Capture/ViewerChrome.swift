@@ -12,11 +12,40 @@ struct ViewerHeader: View {
                 .foregroundColor(.secondary)
                 .lineLimit(1)
             Spacer()
+            ZoomControls()
+            Spacer()
             RGBReadout(hover: model.hover)
         }
         .padding(.horizontal, 12)
         .frame(height: 26)
         .background(Color(white: 0.13))
+    }
+}
+
+struct ZoomControls: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            Button { model.zoomOut() } label: { Image(systemName: "minus.magnifyingglass") }
+                .help("Zoom out (⌘−)")
+            Menu {
+                Button("Fit") { model.zoom = nil }
+                ForEach(AppModel.zoomSteps, id: \.self) { z in
+                    Button("\(Int((z * 100).rounded())) %") { model.setZoom(z) }
+                }
+            } label: {
+                Text(model.zoom == nil ? "Fit" : "\(model.zoomPercent) %")
+                    .font(.system(size: 11).monospacedDigit())
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            Button { model.zoomIn() } label: { Image(systemName: "plus.magnifyingglass") }
+                .help("Zoom in (⌘+)")
+        }
+        .buttonStyle(.plain)
+        .foregroundColor(.secondary)
+        .disabled(!model.hasImage || model.cropMode)
     }
 }
 
@@ -140,27 +169,99 @@ struct MouseTrackingView: NSViewRepresentable {
     }
 }
 
-/// Transparent layer that catches one click for the white balance or levels pickers.
+/// Eyedropper mouse cursor.
+enum EyedropperCursor {
+    static let cursor: NSCursor = {
+        let size = NSSize(width: 24, height: 24)
+        guard let symbol = NSImage(systemSymbolName: "eyedropper", accessibilityDescription: nil)?
+                .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 17, weight: .medium)) else {
+            return NSCursor.crosshair
+        }
+        func tinted(_ color: NSColor) -> NSImage {
+            let img = NSImage(size: symbol.size)
+            img.lockFocus()
+            symbol.draw(in: NSRect(origin: .zero, size: symbol.size))
+            color.set()
+            NSRect(origin: .zero, size: symbol.size).fill(using: .sourceAtop)
+            img.unlockFocus()
+            return img
+        }
+        let dark = tinted(.black)
+        let light = tinted(.white)
+        let image = NSImage(size: size)
+        image.lockFocus()
+        let origin = NSPoint(x: (size.width - symbol.size.width) / 2, y: (size.height - symbol.size.height) / 2)
+        // Dark outline so the cursor shows on light and dark photos.
+        for dx in [-1.0, 0, 1.0] {
+            for dy in [-1.0, 0, 1.0] where dx != 0 || dy != 0 {
+                dark.draw(at: NSPoint(x: origin.x + dx, y: origin.y + dy), from: .zero, operation: .sourceOver, fraction: 0.9)
+            }
+        }
+        light.draw(at: origin, from: .zero, operation: .sourceOver, fraction: 1)
+        image.unlockFocus()
+        // The tip of the eyedropper is the bottom-left corner.
+        return NSCursor(image: image, hotSpot: NSPoint(x: origin.x + 1, y: size.height - origin.y - 1))
+    }()
+}
+
+/// AppKit view that shows the eyedropper cursor and reports one click.
+struct PickCatcher: NSViewRepresentable {
+    let onClick: (CGPoint) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView()
+        v.onClick = onClick
+        return v
+    }
+
+    func updateNSView(_ nsView: CatcherView, context: Context) {
+        nsView.onClick = onClick
+        nsView.window?.invalidateCursorRects(for: nsView)
+    }
+
+    final class CatcherView: NSView {
+        var onClick: ((CGPoint) -> Void)?
+        private var area: NSTrackingArea?
+
+        override var isFlipped: Bool { true }
+
+        override func resetCursorRects() {
+            addCursorRect(bounds, cursor: EyedropperCursor.cursor)
+        }
+
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let a = area { removeTrackingArea(a) }
+            let a = NSTrackingArea(rect: bounds,
+                                   options: [.cursorUpdate, .mouseMoved, .activeInKeyWindow, .inVisibleRect],
+                                   owner: self, userInfo: nil)
+            addTrackingArea(a)
+            area = a
+        }
+
+        override func cursorUpdate(with event: NSEvent) { EyedropperCursor.cursor.set() }
+        override func mouseMoved(with event: NSEvent) { EyedropperCursor.cursor.set() }
+        override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
+
+        override func mouseDown(with event: NSEvent) {
+            onClick?(convert(event.locationInWindow, from: nil))
+        }
+    }
+}
+
+/// Catches one click for the white balance or levels pickers.
 struct PickerOverlay: View {
     @EnvironmentObject var model: AppModel
     let imageRect: CGRect
 
     var body: some View {
         ZStack(alignment: .top) {
-            Color.white.opacity(0.001)
-                .contentShape(Rectangle())
-                .gesture(
-                    DragGesture(minimumDistance: 0, coordinateSpace: .named("viewer"))
-                        .onEnded { v in
-                            let p = CGPoint(x: (v.location.x - imageRect.minX) / max(1, imageRect.width),
-                                            y: (v.location.y - imageRect.minY) / max(1, imageRect.height))
-                            guard p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else { return }
-                            model.pick(at: p)
-                        }
-                )
-                .onHover { inside in
-                    if inside { NSCursor.crosshair.push() } else { NSCursor.pop() }
-                }
+            PickCatcher { loc in
+                let p = CGPoint(x: (loc.x - imageRect.minX) / max(1, imageRect.width),
+                                y: (loc.y - imageRect.minY) / max(1, imageRect.height))
+                guard p.x >= 0, p.y >= 0, p.x <= 1, p.y <= 1 else { return }
+                model.pick(at: p)
+            }
             HStack(spacing: 10) {
                 Image(systemName: "eyedropper")
                 Text(hint)

@@ -90,6 +90,21 @@ enum LibRawDecoder {
         return (CIImage(cgImage: cg), native)
     }
 
+    /// The embedded JPEG preview, if the file has one.
+    static func embeddedThumbnail(url: URL) -> Data? {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let raw = libraw_init(0) else { return nil }
+        defer { libraw_close(raw) }
+        guard libraw_open_file(raw, url.path) == 0, libraw_unpack_thumb(raw) == 0 else { return nil }
+        var err: Int32 = 0
+        guard let thumb = libraw_dcraw_make_mem_thumb(raw, &err) else { return nil }
+        defer { libraw_dcraw_clear_mem(thumb) }
+        guard thumb.pointee.type == LIBRAW_IMAGE_JPEG else { return nil }
+        let offset = MemoryLayout<libraw_processed_image_t>.offset(of: \libraw_processed_image_t.data) ?? 16
+        return Data(bytes: UnsafeRawPointer(thumb).advanced(by: offset), count: Int(thumb.pointee.data_size))
+    }
+
     /// Reads camera settings without decoding the image.
     static func fillShotInfo(_ info: inout ShotInfo, url: URL) {
         lock.lock()

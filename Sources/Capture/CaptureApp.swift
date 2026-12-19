@@ -15,6 +15,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 struct CaptureApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     @StateObject private var model = AppModel()
+    @AppStorage("viewerBackground") private var viewerBackground: ViewerBackground = .darkest
 
     var body: some Scene {
         WindowGroup("Capture") {
@@ -70,6 +71,21 @@ struct CaptureApp: App {
                 Button("Reset All Adjustments") { model.resetAll() }
                     .keyboardShortcut("r", modifiers: [.command, .shift])
                     .disabled(!model.hasImage)
+            }
+            CommandGroup(after: .toolbar) {
+                Divider()
+                Button("Zoom In") { model.zoomIn() }
+                    .keyboardShortcut("+", modifiers: .command)
+                Button("Zoom Out") { model.zoomOut() }
+                    .keyboardShortcut("-", modifiers: .command)
+                Button("Fit to Window") { model.zoom = nil }
+                    .keyboardShortcut("0", modifiers: .command)
+                Button("Actual Size (100 %)") { model.setZoom(1) }
+                    .keyboardShortcut("1", modifiers: .command)
+                Divider()
+                Picker("Viewer Background", selection: $viewerBackground) {
+                    ForEach(ViewerBackground.allCases) { Text($0.rawValue).tag($0) }
+                }
             }
             CommandMenu("Photo") {
                 Button("Previous Photo") { model.selectNext(-1) }

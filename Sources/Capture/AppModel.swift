@@ -63,6 +63,17 @@ final class AppModel: ObservableObject {
     @Published var exposureWarning = false { didSet { scheduleRender() } }
     let hover = HoverModel()
     private var afterPixels: (data: Data, width: Int, height: Int, bytesPerRow: Int)?
+    // Zoom: nil = fit, otherwise image pixels per screen pixel (1 = 100 %)
+    @Published var zoom: CGFloat? { didSet { if zoom == nil { detail = nil } } }
+    @Published var zoomCenter = CGPoint(x: 0.5, y: 0.5)
+    var fitZoom: CGFloat = 0.25
+    @Published private(set) var detail: (image: CGImage, region: CGRect)?
+    @Published private(set) var isLoadingDetail = false
+    private var lastDetailRequest: DetailRequest?
+    private var detailWork: DispatchWorkItem?
+    private var detailGeneration = 0
+    private var fullImage: (url: URL, image: CIImage)?
+    private let detailQueue = DispatchQueue(label: "capture.detail", qos: .userInitiated)
     @Published var showExport = false
     @Published var exportStatus: String?
     @Published var rawEngine: RawEngine = RawEngine(rawValue: UserDefaults.standard.string(forKey: "rawEngine") ?? "") ?? .apple {
@@ -168,6 +179,8 @@ final class AppModel: ObservableObject {
         errorMessage = nil
         cropMode = false
         loaded = nil
+        detail = nil
+        fullImage = nil
         loadToken += 1
         let token = loadToken
 
@@ -423,6 +436,7 @@ final class AppModel: ObservableObject {
         if cropMode { s.crop = .full }
         let needsBefore = compareMode != .after && !cropMode
         let warn = exposureWarning
+        if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
             let renderer = Renderer.shared
@@ -446,6 +460,96 @@ final class AppModel: ObservableObject {
                 self.afterPixels = pixels.map { (data: $0.0, width: $0.1, height: $0.2, bytesPerRow: $0.3) }
             }
         }
+    }
+
+    // MARK: - Zoom
+
+    static let zoomSteps: [CGFloat] = [0.125, 0.25, 0.33, 0.5, 0.67, 1, 1.5, 2, 3, 4]
+
+    func setZoom(_ z: CGFloat) {
+        let clamped = min(4, max(0.05, z))
+        zoom = clamped <= fitZoom * 1.001 ? nil : clamped
+    }
+
+    func zoomIn() {
+        let current = zoom ?? fitZoom
+        setZoom(Self.zoomSteps.first { $0 > current * 1.01 } ?? 4)
+    }
+
+    func zoomOut() {
+        let current = zoom ?? fitZoom
+        if let z = Self.zoomSteps.last(where: { $0 < current * 0.99 }), z > fitZoom { setZoom(z) } else { zoom = nil }
+    }
+
+    var zoomPercent: Int { Int(((zoom ?? fitZoom) * 100).rounded()) }
+
+    /// Width in full-resolution pixels of an edited image whose preview is `w` pixels wide.
+    func fullWidth(forProxyWidth w: CGFloat) -> CGFloat {
+        guard let loaded = loaded else { return w }
+        let proxyLong = max(loaded.proxy.extent.width, loaded.proxy.extent.height)
+        let fullLong = max(loaded.pixelSize.width, loaded.pixelSize.height)
+        guard proxyLong > 0, fullLong > 0 else { return w }
+        return w * max(1, fullLong / proxyLong)
+    }
+
+    func requestDetail(_ request: DetailRequest?) {
+        lastDetailRequest = request
+        detailWork?.cancel()
+        detailGeneration += 1
+        guard let request = request, let loaded = loaded else {
+            detail = nil
+            return
+        }
+        let gen = detailGeneration
+        let s = settings
+        let warn = exposureWarning
+        let work = DispatchWorkItem { [weak self] in
+            self?.detailQueue.async {
+                guard let self = self else { return }
+                var stale = false
+                DispatchQueue.main.sync { stale = gen != self.detailGeneration }
+                if stale { return }
+                let full: CIImage
+                if let f = self.fullImage, f.url == loaded.url {
+                    full = f.image
+                } else {
+                    DispatchQueue.main.async { self.isLoadingDetail = true }
+                    guard let f = try? loaded.makeFull() else {
+                        DispatchQueue.main.async { self.isLoadingDetail = false }
+                        return
+                    }
+                    full = f
+                    DispatchQueue.main.async {
+                        self.fullImage = (loaded.url, f)
+                        self.isLoadingDetail = false
+                    }
+                }
+                let edited = Pipeline.apply(s, to: full, context: loaded.context)
+                let e = edited.extent
+                let r = request.region
+                let rect = CGRect(x: e.minX + r.minX * e.width, y: e.minY + (1 - r.maxY) * e.height,
+                                  width: r.width * e.width, height: r.height * e.height).integral.intersection(e)
+                guard rect.width >= 1, rect.height >= 1 else { return }
+                let scale = request.pixels.width / rect.width
+                var img = edited.cropped(to: rect)
+                if scale < 0.999 {
+                    img = img.applyingFilter("CILanczosScaleTransform", parameters: [
+                        kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1.0,
+                    ])
+                } else if scale > 1.001 {
+                    img = img.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                }
+                if warn { img = Pipeline.exposureWarning(img) }
+                img = Pipeline.toOrigin(img)
+                let cg = Renderer.shared.renderForDisplay(img.cropped(to: CGRect(origin: .zero, size: request.pixels)))
+                DispatchQueue.main.async {
+                    guard gen == self.detailGeneration, let cg = cg else { return }
+                    self.detail = (cg, request.region)
+                }
+            }
+        }
+        detailWork = work
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
     }
 
     // MARK: - Pointer readout and pickers

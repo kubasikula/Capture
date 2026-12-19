@@ -123,15 +123,87 @@ enum ImageLoader {
     }
 
     /// The JPEG preview embedded in the file (shown instantly while the RAW decodes).
+    /// Tries several ways, fastest first.
     static func embeddedPreview(for url: URL, maxPixel: Int = 2400) -> CGImage? {
-        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
+        let fileOrientation = orientation(of: url)
+        // 1. Fujifilm RAF: the header points straight at the embedded JPEG.
+        if url.pathExtension.lowercased() == "raf", let jpeg = rafEmbeddedJPEG(url) {
+            if let img = thumbnail(fromData: jpeg, maxPixel: maxPixel, fallbackOrientation: fileOrientation) {
+                return img
+            }
+        }
+        // 2. Whatever preview ImageIO finds in the file.
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            if let img = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) {
+                return img
+            }
+        }
+        // 3. LibRaw's thumbnail extractor.
+        if isRaw(url), let jpeg = LibRawDecoder.embeddedThumbnail(url: url) {
+            if let img = thumbnail(fromData: jpeg, maxPixel: maxPixel, fallbackOrientation: fileOrientation) {
+                return img
+            }
+        }
+        // 4. Decode the whole image (slow, last resort).
+        if let source = CGImageSourceCreateWithURL(url as CFURL, nil) {
+            let options: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            ]
+            return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        }
+        return nil
+    }
+
+    private static func orientation(of url: URL) -> CGImagePropertyOrientation {
+        guard let source = CGImageSourceCreateWithURL(url as CFURL, nil),
+              let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let raw = props[kCGImagePropertyOrientation] as? UInt32,
+              let o = CGImagePropertyOrientation(rawValue: raw) else { return .up }
+        return o
+    }
+
+    /// Reads the JPEG preview from a RAF file (offset and length are stored at bytes 84 and 88).
+    private static func rafEmbeddedJPEG(_ url: URL) -> Data? {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
+        defer { try? handle.close() }
+        let header = handle.readData(ofLength: 92)
+        guard header.count == 92, header.starts(with: Array("FUJIFILMCCD-RAW".utf8)) else { return nil }
+        func be32(_ at: Int) -> Int {
+            header[at..<(at + 4)].reduce(0) { ($0 << 8) | Int($1) }
+        }
+        let offset = be32(84)
+        let length = be32(88)
+        guard offset > 0, length > 1000, length < 50_000_000 else { return nil }
+        handle.seek(toFileOffset: UInt64(offset))
+        let data = handle.readData(ofLength: length)
+        guard data.count == length, data.starts(with: [0xFF, 0xD8]) else { return nil }
+        return data
+    }
+
+    private static func thumbnail(fromData data: Data, maxPixel: Int,
+                                  fallbackOrientation: CGImagePropertyOrientation) -> CGImage? {
+        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
+        let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
+        let hasOwnOrientation = (props?[kCGImagePropertyOrientation] as? UInt32).map { $0 != 1 } ?? false
         let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
-            kCGImageSourceShouldCacheImmediately: true,
         ]
-        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+        guard let img = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        if hasOwnOrientation || fallbackOrientation == .up { return img }
+        // The preview has no orientation of its own: use the RAW file's.
+        let oriented = CIImage(cgImage: img).oriented(fallbackOrientation)
+        let moved = oriented.transformed(by: CGAffineTransform(translationX: -oriented.extent.minX, y: -oriented.extent.minY))
+        return Renderer.shared.context.createCGImage(moved, from: moved.extent,
+                                                     format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) ?? img
     }
 
     /// Fast thumbnail from the preview JPEG embedded in the RAW file.
