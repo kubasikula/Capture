@@ -16,7 +16,10 @@ enum LibRawDecoder {
     // LibRaw is built without thread support, so only one decode at a time.
     private static let lock = NSLock()
 
-    static func decode(url: URL) throws -> CIImage {
+    /// Decodes a RAW file. With `preview` it trades quality for speed:
+    /// half resolution for Bayer sensors, single-pass demosaic for X-Trans.
+    /// Returns the image and the full sensor size.
+    static func decode(url: URL, preview: Bool) throws -> (CIImage, CGSize) {
         lock.lock()
         defer { lock.unlock() }
 
@@ -31,6 +34,16 @@ enum LibRawDecoder {
         raw.pointee.params.output_color = 1   // sRGB primaries
         raw.pointee.params.no_auto_bright = 0
         raw.pointee.params.highlight = 0      // clip highlights
+        if preview {
+            if raw.pointee.idata.filters == 9 {
+                raw.pointee.params.user_qual = 0  // X-Trans: 1-pass Markesteijn
+            } else {
+                raw.pointee.params.half_size = 1  // Bayer: 2x2 binning, no demosaic
+            }
+        }
+        let sizes = raw.pointee.sizes
+        var native = CGSize(width: Int(sizes.width), height: Int(sizes.height))
+        if sizes.flip == 5 || sizes.flip == 6 { native = CGSize(width: native.height, height: native.width) }
 
         rc = libraw_unpack(raw)
         guard rc == 0 else { throw DecodeError.failed(message(rc)) }
@@ -74,7 +87,7 @@ enum LibRawDecoder {
         else {
             throw DecodeError.failed("Could not build the image from LibRaw output.")
         }
-        return CIImage(cgImage: cg)
+        return (CIImage(cgImage: cg), native)
     }
 
     /// Reads camera settings without decoding the image.

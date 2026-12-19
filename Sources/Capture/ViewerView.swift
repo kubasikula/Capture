@@ -44,9 +44,25 @@ struct ViewerView: View {
             }
 
             if model.isLoading {
-                ProgressView("Decoding RAW…")
-                    .padding(16)
-                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                if model.afterImage == nil {
+                    ProgressView("Decoding RAW…")
+                        .padding(16)
+                        .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 10))
+                } else {
+                    VStack {
+                        HStack {
+                            Spacer()
+                            HStack(spacing: 6) {
+                                ProgressView().controlSize(.small)
+                                Text("Preview · decoding RAW…").font(.caption)
+                            }
+                            .padding(.horizontal, 10).padding(.vertical, 5)
+                            .background(.ultraThinMaterial, in: Capsule())
+                        }
+                        Spacer()
+                    }
+                    .padding(12)
+                }
             }
             if let status = model.exportStatus {
                 VStack {

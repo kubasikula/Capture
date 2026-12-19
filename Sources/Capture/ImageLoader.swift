@@ -18,14 +18,14 @@ enum LoadError: LocalizedError {
     }
 }
 
-/// The decoded photo: a full-resolution image description (lazy, rendered on export)
-/// and a smaller cached proxy for fast live preview.
+/// The decoded photo: a small proxy for fast live preview, and a way to decode
+/// the full resolution later, when exporting.
 struct LoadedImage {
     let url: URL
-    let full: CIImage
     let proxy: CIImage
     let engine: String
     let pixelSize: CGSize
+    let makeFull: () throws -> CIImage
 }
 
 enum ImageLoader {
@@ -34,6 +34,8 @@ enum ImageLoader {
         "orf", "rw2", "pef", "srw", "3fr", "fff", "iiq", "x3f", "erf", "mos", "mrw", "rwl",
     ]
     static let bitmapExtensions: Set<String> = ["jpg", "jpeg", "tif", "tiff", "png", "heic", "heif"]
+
+    static let proxyMaxSide: CGFloat = 2400
 
     static func isSupported(_ url: URL) -> Bool {
         let ext = url.pathExtension.lowercased()
@@ -44,10 +46,9 @@ enum ImageLoader {
         rawExtensions.contains(url.pathExtension.lowercased())
     }
 
-    /// Decodes a photo. Tries the preferred RAW engine first and falls back to the other.
-    static func load(url: URL, preferred: RawEngine, proxyMaxSide: CGFloat = 2400) throws -> LoadedImage {
-        var full: CIImage?
-        var engineUsed = ""
+    /// Decodes a photo at preview size. Tries the preferred RAW engine first and falls back to the other.
+    static func load(url: URL, preferred: RawEngine) throws -> LoadedImage {
+        let maxSide = proxyMaxSide
         var errors: [String] = []
 
         if isRaw(url) {
@@ -55,58 +56,79 @@ enum ImageLoader {
             for engine in order {
                 switch engine {
                 case .apple:
-                    if let img = decodeWithApple(url: url) {
-                        full = img
-                        engineUsed = RawEngine.apple.rawValue
-                    } else {
-                        errors.append("Apple RAW could not decode this file.")
+                    if let decoded = decodeWithApple(url: url, maxSide: maxSide) {
+                        let (preview, native) = decoded
+                        let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
+                        return LoadedImage(url: url, proxy: proxy, engine: RawEngine.apple.rawValue,
+                                           pixelSize: native) {
+                            guard let full = decodeWithApple(url: url, maxSide: nil)?.0 else {
+                                throw LoadError.unreadable("Apple RAW could not decode this file.")
+                            }
+                            return toOrigin(full)
+                        }
                     }
+                    errors.append("Apple RAW could not decode this file.")
                 case .libraw:
                     do {
-                        full = try LibRawDecoder.decode(url: url)
-                        engineUsed = RawEngine.libraw.rawValue
+                        let (preview, native) = try LibRawDecoder.decode(url: url, preview: true)
+                        let proxy = Renderer.shared.makeProxy(from: toOrigin(preview), maxSide: maxSide)
+                        return LoadedImage(url: url, proxy: proxy, engine: RawEngine.libraw.rawValue,
+                                           pixelSize: native) {
+                            toOrigin(try LibRawDecoder.decode(url: url, preview: false).0)
+                        }
                     } catch {
                         errors.append("LibRaw: \(error.localizedDescription)")
                     }
                 }
-                if full != nil { break }
             }
-        } else {
-            full = CIImage(contentsOf: url, options: [.applyOrientationProperty: true])
-            engineUsed = "Image"
-            if full == nil { errors.append("The file could not be read.") }
-        }
-
-        guard var image = full else {
             throw LoadError.unreadable(errors.joined(separator: "\n"))
         }
-        // Move the image so its extent starts at the origin.
-        let e = image.extent
-        if e.origin != .zero {
-            image = image.transformed(by: CGAffineTransform(translationX: -e.origin.x, y: -e.origin.y))
+
+        guard let image = CIImage(contentsOf: url, options: [.applyOrientationProperty: true]) else {
+            throw LoadError.unreadable("The file could not be read.")
         }
-        let size = image.extent.size
-        let proxy = Renderer.shared.makeProxy(from: image, maxSide: proxyMaxSide)
-        return LoadedImage(url: url, full: image, proxy: proxy, engine: engineUsed, pixelSize: size)
+        let full = toOrigin(image)
+        let proxy = Renderer.shared.makeProxy(from: full, maxSide: maxSide)
+        return LoadedImage(url: url, proxy: proxy, engine: "Image", pixelSize: full.extent.size) { full }
     }
 
-    private static func decodeWithApple(url: URL) -> CIImage? {
+    private static func toOrigin(_ image: CIImage) -> CIImage {
+        let e = image.extent
+        if e.origin == .zero || e.isInfinite { return image }
+        return image.transformed(by: CGAffineTransform(translationX: -e.origin.x, y: -e.origin.y))
+    }
+
+    /// Apple's RAW engine. With `maxSide` it decodes at reduced resolution, which is much faster.
+    private static func decodeWithApple(url: URL, maxSide: CGFloat?) -> (CIImage, CGSize)? {
         guard let filter = CIRAWFilter(imageURL: url) else { return nil }
+        let native = filter.nativeSize
+        if let maxSide = maxSide, native.width > 0, native.height > 0 {
+            let scale = min(1, maxSide / max(native.width, native.height))
+            // A little above the target so the final downscale stays sharp.
+            filter.scaleFactor = Float(min(1, scale * 1.05))
+        }
         guard let output = filter.outputImage else { return nil }
         let e = output.extent
         if e.isInfinite || e.isEmpty || e.width < 16 || e.height < 16 { return nil }
-        return output
+        let size = native.width > 0 ? native : e.size
+        return (output, size)
     }
 
-    /// Fast thumbnail, usually from the preview JPEG embedded in the RAW file.
-    static func thumbnail(for url: URL, maxPixel: Int = 320) -> NSImage? {
+    /// The JPEG preview embedded in the file (shown instantly while the RAW decodes).
+    static func embeddedPreview(for url: URL, maxPixel: Int = 2400) -> CGImage? {
         guard let source = CGImageSourceCreateWithURL(url as CFURL, nil) else { return nil }
         let options: [CFString: Any] = [
-            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailFromImageIfAbsent: true,
             kCGImageSourceCreateThumbnailWithTransform: true,
             kCGImageSourceThumbnailMaxPixelSize: maxPixel,
+            kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let cg = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else { return nil }
+        return CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary)
+    }
+
+    /// Fast thumbnail from the preview JPEG embedded in the RAW file.
+    static func thumbnail(for url: URL, maxPixel: Int = 320) -> NSImage? {
+        guard let cg = embeddedPreview(for: url, maxPixel: maxPixel) else { return nil }
         return NSImage(cgImage: cg, size: NSSize(width: cg.width, height: cg.height))
     }
 

@@ -46,11 +46,16 @@ final class AppModel: ObservableObject {
     @Published var rawEngine: RawEngine = RawEngine(rawValue: UserDefaults.standard.string(forKey: "rawEngine") ?? "") ?? .apple {
         didSet {
             UserDefaults.standard.set(rawEngine.rawValue, forKey: "rawEngine")
+            clearCache()
             if let url = selected { open(url, force: true) }
         }
     }
 
     private var loaded: LoadedImage?
+    private var cache: [URL: LoadedImage] = [:]
+    private var cacheOrder: [URL] = []
+    private var shotInfoCache: [URL: ShotInfo] = [:]
+    private var prefetching: Set<URL> = []
     private var clipboard: EditSettings?
 
     // Undo
@@ -62,6 +67,9 @@ final class AppModel: ObservableObject {
     // Rendering
     private let renderQueue = DispatchQueue(label: "capture.render", qos: .userInteractive)
     private let loadQueue = DispatchQueue(label: "capture.load", qos: .userInitiated)
+    private let previewQueue = DispatchQueue(label: "capture.preview", qos: .userInteractive)
+    private let prefetchQueue = DispatchQueue(label: "capture.prefetch", qos: .utility)
+    private let exportQueue = DispatchQueue(label: "capture.export", qos: .userInitiated)
     private let generationLock = NSLock()
     private var generation = 0
     private var saveWork: DispatchWorkItem?
@@ -120,34 +128,119 @@ final class AppModel: ObservableObject {
         if !force && url == selected && loaded != nil { return }
         flushSave()
         selected = url
-        isLoading = true
         errorMessage = nil
         cropMode = false
+        loaded = nil
         loadToken += 1
         let token = loadToken
+
+        if let cached = cache[url] {
+            isLoading = false
+            apply(cached, shotInfo: shotInfoCache[url] ?? ShotInfo())
+            prefetchNeighbors()
+            return
+        }
+
+        isLoading = true
+        // 1. Show the JPEG embedded in the file right away.
+        previewQueue.async { [weak self] in
+            guard let self = self, self.isCurrentLoad(token) else { return }
+            let preview = ImageLoader.embeddedPreview(for: url)
+            let hist = preview.map { Renderer.shared.histogram(of: $0) }
+            let info = ImageLoader.shotInfo(for: url)
+            DispatchQueue.main.async {
+                guard token == self.loadToken else { return }
+                self.shotInfoCache[url] = info
+                self.shotInfo = info
+                if self.isLoading, let preview = preview {
+                    self.afterImage = preview
+                    self.beforeImage = nil
+                    self.histogram = hist ?? Histogram()
+                }
+            }
+        }
+        // 2. Decode the RAW at preview size.
         let engine = rawEngine
         loadQueue.async { [weak self] in
+            guard let self = self, self.isCurrentLoad(token) else { return }
             let result = Result { try ImageLoader.load(url: url, preferred: engine) }
-            let meta = ImageLoader.shotInfo(for: url)
             DispatchQueue.main.async {
-                guard let self = self, token == self.loadToken else { return }
+                if case .success(let image) = result { self.store(image) }
+                guard token == self.loadToken else { return }
                 self.isLoading = false
                 switch result {
                 case .success(let image):
-                    self.loaded = image
-                    self.engineName = image.engine
-                    self.pixelSize = image.pixelSize
-                    self.shotInfo = meta
-                    self.undoStack.removeAll()
-                    self.redoStack.removeAll()
-                    self.suppressHistory = true
-                    self.settings = EditStore.load(for: url) ?? EditSettings()
-                    self.suppressHistory = false
-                    self.saveWork?.cancel()
-                    self.scheduleRender()
+                    self.apply(image, shotInfo: self.shotInfoCache[url] ?? self.shotInfo)
+                    self.prefetchNeighbors()
                 case .failure(let error):
                     self.clearImage()
                     self.errorMessage = "Could not open \(url.lastPathComponent).\n\(error.localizedDescription)"
+                }
+            }
+        }
+    }
+
+    private func isCurrentLoad(_ token: Int) -> Bool {
+        var current = 0
+        DispatchQueue.main.sync { current = self.loadToken }
+        return current == token
+    }
+
+    private func apply(_ image: LoadedImage, shotInfo info: ShotInfo) {
+        loaded = image
+        engineName = image.engine
+        pixelSize = image.pixelSize
+        shotInfo = info
+        undoStack.removeAll()
+        redoStack.removeAll()
+        suppressHistory = true
+        settings = EditStore.load(for: image.url) ?? EditSettings()
+        suppressHistory = false
+        saveWork?.cancel()
+        scheduleRender()
+    }
+
+    // MARK: - Cache and prefetch
+
+    private func store(_ image: LoadedImage) {
+        cache[image.url] = image
+        cacheOrder.removeAll { $0 == image.url }
+        cacheOrder.append(image.url)
+        while cacheOrder.count > 7 {
+            let old = cacheOrder.removeFirst()
+            if old != selected { cache[old] = nil } else { cacheOrder.append(old) }
+        }
+    }
+
+    private func clearCache() {
+        cache.removeAll()
+        cacheOrder.removeAll()
+    }
+
+    /// Decodes the next and previous photos in the background so switching is instant.
+    private func prefetchNeighbors() {
+        guard let sel = selected, let i = files.firstIndex(of: sel) else { return }
+        let candidates = [i + 1, i - 1, i + 2].filter { files.indices.contains($0) }.map { files[$0] }
+        let engine = rawEngine
+        for url in candidates where cache[url] == nil && !prefetching.contains(url) {
+            prefetching.insert(url)
+            prefetchQueue.async { [weak self] in
+                guard let self = self else { return }
+                // Skip if the user has moved far away in the meantime.
+                var wanted = false
+                DispatchQueue.main.sync {
+                    if let s = self.selected, let a = self.files.firstIndex(of: s), let b = self.files.firstIndex(of: url) {
+                        wanted = abs(a - b) <= 2 && engine == self.rawEngine
+                    }
+                }
+                let image = wanted ? (try? ImageLoader.load(url: url, preferred: engine)) : nil
+                let info = wanted ? ImageLoader.shotInfo(for: url) : nil
+                DispatchQueue.main.async {
+                    self.prefetching.remove(url)
+                    if let image = image, engine == self.rawEngine {
+                        self.store(image)
+                        if let info = info { self.shotInfoCache[url] = info }
+                    }
                 }
             }
         }
@@ -321,10 +414,11 @@ final class AppModel: ObservableObject {
 
         let s = settings
         exportStatus = "Exporting \(target.lastPathComponent)…"
-        loadQueue.async { [weak self] in
+        exportQueue.async { [weak self] in
             var message: String
             do {
-                try Renderer.shared.export(full: loaded.full, settings: s, source: source, to: target, options: options)
+                let full = try loaded.makeFull()
+                try Renderer.shared.export(full: full, settings: s, source: source, to: target, options: options)
                 message = "Exported \(target.lastPathComponent)"
             } catch {
                 message = "Export failed: \(error.localizedDescription)"
