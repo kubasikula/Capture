@@ -29,7 +29,7 @@ jobs:
       - name: Download sample
         run: curl -fsSL -A "Mozilla/5.0" -o sample.raf "${{ inputs.sample_url }}" && ls -l sample.raf
 
-      - name: Run benchmark (twice: cold and warm)
+      - name: Run benchmark twice (cold, warm)
         run: |
           sysctl -n machdep.cpu.brand_string
           dist/Capture.app/Contents/MacOS/Capture --bench "$PWD/sample.raf"
