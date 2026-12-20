@@ -72,8 +72,12 @@ enum AutoMask {
         var rgba = [UInt8](repeating: 0, count: w * h * 4)
         ctx.render(a, toBitmap: &rgba, rowBytes: w * 4, bounds: bounds, format: .RGBA8,
                    colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        // (Bitmaps are rendered as RGBA: one-channel formats are not supported there.)
+        var m4 = [UInt8](repeating: 0, count: w * h * 4)
+        ctx.render(m, toBitmap: &m4, rowBytes: w * 4, bounds: bounds, format: .RGBA8, colorSpace: nil)
         var mb = [UInt8](repeating: 0, count: w * h)
-        ctx.render(m, toBitmap: &mb, rowBytes: w, bounds: bounds, format: .L8, colorSpace: nil)
+        for i in 0..<(w * h) { mb[i] = m4[i * 4] }
+        m4 = []
 
         let q = guidedFilter(rgba: rgba, mask: mb, w: w, h: h, r: max(1, radius), eps: eps)
         guard let provider = CGDataProvider(data: Data(q) as CFData),
