@@ -12,11 +12,6 @@ struct LayersSection: View {
                 set: { v in model.editLayer { $0[keyPath: key] = v } })
     }
 
-    private func ab(_ key: WritableKeyPath<LayerAdjust, Double>) -> Binding<Double> {
-        Binding(get: { model.selectedLayer?.adjust[keyPath: key] ?? 0 },
-                set: { v in model.editLayer { $0.adjust[keyPath: key] = v } })
-    }
-
     private func toolButton(_ mode: PickMode, _ icon: String, _ help: String) -> some View {
         Button { model.chooseMaskTool(mode) } label: {
             Image(systemName: icon).frame(width: 22, height: 20)
@@ -113,30 +108,8 @@ struct LayersSection: View {
                     Text("Luma Range").font(.system(size: 12))
                 }
 
-                Divider()
-                Text("Layer adjustments").font(.caption).foregroundColor(.secondary)
-                ValueSlider(title: "Exposure", value: ab(\.exposure), range: -4...4, format: "%+.2f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Contrast", value: ab(\.contrast), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Brightness", value: ab(\.brightness), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Saturation", value: ab(\.saturation), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Highlights", value: ab(\.highlights), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Shadows", value: ab(\.shadows), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Temperature", value: ab(\.temperature), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: [Color(red: 0.3, green: 0.5, blue: 1), Color(red: 1, green: 0.8, blue: 0.3)])
-                ValueSlider(title: "Tint", value: ab(\.tint), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: [Color.green, Color(red: 0.9, green: 0.3, blue: 0.9)])
-                ValueSlider(title: "Clarity", value: ab(\.clarity), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Dehaze", value: ab(\.dehaze), range: -100...100, format: "%+.0f",
-                            resetValue: 0, onReset: nil, track: nil)
-                ValueSlider(title: "Sharpness", value: ab(\.sharpness), range: 0...100, format: "%.0f",
-                            resetValue: 0, onReset: nil, track: nil)
+                Text("While this layer is selected, every tool in the Color, Exposure and Details tabs changes this layer only.")
+                    .font(.caption2).foregroundColor(.secondary)
                 if !l.hasMask {
                     Text("Paint with B or draw a gradient with L / T to choose where this layer applies.")
                         .font(.caption2).foregroundColor(.secondary)

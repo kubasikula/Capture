@@ -48,10 +48,23 @@ struct AdjustmentsPanel: View {
             .background(Color(white: 0.12))
             Divider()
 
+            if page != .lens, let l = model.selectedLayer {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.3.stack.3d")
+                    Text("Editing layer “\(l.name)”").font(.system(size: 12, weight: .semibold)).lineLimit(1)
+                    Spacer()
+                    Button("Background") { model.selectedLayerID = nil }
+                        .font(.system(size: 11))
+                        .help("Go back to editing the whole photo")
+                }
+                .padding(.horizontal, 10).padding(.vertical, 6)
+                .background(Color.accentColor.opacity(0.25))
+            }
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     ForEach(order.ids(for: page), id: \.self) { id in
                         section(id)
+                            .environment(\.editsBackground, page == .lens || Self.backgroundOnly.contains(id))
                             .environment(\.panelReorder, PanelReorder(
                                 id: id, page: page, order: order,
                                 changed: { dy in
@@ -102,6 +115,9 @@ struct AdjustmentsPanel: View {
 
     // MARK: - Pages (sections can be reordered by dragging their title)
 
+    /// Sections that always edit the Background, also while a layer is selected.
+    static let backgroundOnly: Set<String> = ["base", "spots", "navigator", "focus", "settings", "layers"]
+
     static let defaultOrder: [AdjustPage: [String]] = [
         .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
         .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
@@ -145,11 +161,11 @@ struct AdjustmentsPanel: View {
 
     private var exposureSection: some View {
         PanelSection(title: "Exposure", onReset: {
-            model.settings.exposure = 0
-            model.settings.contrast = 0
-            model.settings.brightness = 0
-            model.settings.saturation = 0
-            model.settings.vibrance = 0
+            model.target.exposure = 0
+            model.target.contrast = 0
+            model.target.brightness = 0
+            model.target.saturation = 0
+            model.target.vibrance = 0
         }) {
             AdjustSlider(title: "Exposure", key: \.exposure, range: -4...4, format: "%+.2f")
             AdjustSlider(title: "Contrast", key: \.contrast)
@@ -161,10 +177,10 @@ struct AdjustmentsPanel: View {
 
     private var hdrSection: some View {
         PanelSection(title: "High Dynamic Range", onReset: {
-            model.settings.highlights = 0
-            model.settings.shadows = 0
-            model.settings.whites = 0
-            model.settings.blacks = 0
+            model.target.highlights = 0
+            model.target.shadows = 0
+            model.target.whites = 0
+            model.target.blacks = 0
         }) {
             AdjustSlider(title: "Highlight", key: \.highlights)
             AdjustSlider(title: "Shadow", key: \.shadows)
@@ -174,18 +190,18 @@ struct AdjustmentsPanel: View {
     }
 
     private var levelsSection: some View {
-        PanelSection(title: "Levels", onReset: { model.settings.levels = Levels() }) {
+        PanelSection(title: "Levels", onReset: { model.target.levels = Levels() }) {
             LevelsEditor()
         }
     }
 
     private var claritySection: some View {
         PanelSection(title: "Clarity", onReset: {
-            model.settings.clarity = 0
-            model.settings.structure = 0
-            model.settings.clarityMethod = .natural
+            model.target.clarity = 0
+            model.target.structure = 0
+            model.target.clarityMethod = .natural
         }) {
-            Picker("Method", selection: $model.settings.clarityMethod) {
+            Picker("Method", selection: $model.target.clarityMethod) {
                 ForEach(ClarityMethod.allCases) { Text($0.rawValue).tag($0) }
             }
             AdjustSlider(title: "Clarity", key: \.clarity)
@@ -195,8 +211,8 @@ struct AdjustmentsPanel: View {
 
     private var dehazeSection: some View {
         PanelSection(title: "Dehaze", onReset: {
-            model.settings.dehaze = 0
-            model.settings.hazeColor = nil
+            model.target.dehaze = 0
+            model.target.hazeColor = nil
         }) {
             AdjustSlider(title: "Amount", key: \.dehaze)
             HStack {
@@ -210,18 +226,18 @@ struct AdjustmentsPanel: View {
                 .frame(width: 100)
                 ColorPicker("", selection: hazeColor, supportsOpacity: false)
                     .labelsHidden()
-                    .disabled(model.settings.hazeColor == nil)
+                    .disabled(model.target.hazeColor == nil)
             }
         }
     }
 
     private var vignetteSection: some View {
         PanelSection(title: "Vignetting", onReset: {
-            model.settings.vignette = 0
-            model.settings.vignetteMethod = .ellipticOnCrop
+            model.target.vignette = 0
+            model.target.vignetteMethod = .ellipticOnCrop
         }) {
             AdjustSlider(title: "Amount", key: \.vignette)
-            Picker("Method", selection: $model.settings.vignetteMethod) {
+            Picker("Method", selection: $model.target.vignetteMethod) {
                 ForEach(VignetteMethod.allCases) { Text($0.rawValue).tag($0) }
             }
         }
@@ -248,8 +264,8 @@ struct AdjustmentsPanel: View {
 
     private var whiteBalance: some View {
         PanelSection(title: "White Balance", onReset: {
-            model.settings.wbKelvin = nil
-            model.settings.wbTint = nil
+            model.target.wbKelvin = nil
+            model.target.wbTint = nil
         }, accessory: AnyView(
             Button { model.pickMode = model.pickMode == .whiteBalance ? .none : .whiteBalance } label: {
                 Image(systemName: "eyedropper")
@@ -261,32 +277,32 @@ struct AdjustmentsPanel: View {
             HStack {
                 Text("Mode").font(.system(size: 12))
                 Spacer()
-                Text(model.settings.wbKelvin == nil && model.settings.wbTint == nil ? "As Shot" : "Custom")
+                Text(model.target.wbKelvin == nil && model.target.wbTint == nil ? "As Shot" : "Custom")
                     .font(.system(size: 12))
                     .foregroundColor(.secondary)
             }
             ValueSlider(
                 title: "Kelvin",
                 value: Binding(
-                    get: { model.settings.wbKelvin ?? model.asShotKelvin },
-                    set: { model.settings.wbKelvin = $0.rounded() }
+                    get: { model.target.wbKelvin ?? model.targetBaseKelvin },
+                    set: { model.target.wbKelvin = $0.rounded() }
                 ),
                 range: 2000...15000,
                 format: "%.0f",
-                resetValue: model.asShotKelvin,
-                onReset: { model.settings.wbKelvin = nil },
+                resetValue: model.targetBaseKelvin,
+                onReset: { model.target.wbKelvin = nil },
                 track: [Color(red: 0.3, green: 0.5, blue: 1), Color(red: 1, green: 0.85, blue: 0.3)]
             )
             ValueSlider(
                 title: "Tint",
                 value: Binding(
-                    get: { model.settings.wbTint ?? model.asShotTint },
-                    set: { model.settings.wbTint = ($0 * 10).rounded() / 10 }
+                    get: { model.target.wbTint ?? model.targetBaseTint },
+                    set: { model.target.wbTint = ($0 * 10).rounded() / 10 }
                 ),
                 range: -100...100,
                 format: "%.1f",
-                resetValue: model.asShotTint,
-                onReset: { model.settings.wbTint = nil },
+                resetValue: model.targetBaseTint,
+                onReset: { model.target.wbTint = nil },
                 track: [Color(red: 0.3, green: 0.85, blue: 0.4), Color(red: 0.9, green: 0.35, blue: 0.85)]
             )
         }
@@ -296,7 +312,7 @@ struct AdjustmentsPanel: View {
 
     private var curveSection: some View {
         PanelSection(title: "Curve", onReset: {
-            model.settings.curves[curveChannel] = ToneCurves.identity
+            model.target.curves[curveChannel] = ToneCurves.identity
         }) {
             Picker("Channel", selection: $curveChannel) {
                 ForEach(CurveChannel.allCases) { ch in
@@ -307,8 +323,8 @@ struct AdjustmentsPanel: View {
             .labelsHidden()
             CurveEditor(
                 points: Binding(
-                    get: { model.settings.curves[curveChannel] },
-                    set: { model.settings.curves[curveChannel] = $0 }
+                    get: { model.target.curves[curveChannel] },
+                    set: { model.target.curves[curveChannel] = $0 }
                 ),
                 color: curveColor,
                 histogram: curveHistogram
@@ -343,9 +359,9 @@ struct AdjustmentsPanel: View {
 
     private var hazeAuto: Binding<Bool> {
         Binding(
-            get: { model.settings.hazeColor == nil },
+            get: { model.target.hazeColor == nil },
             set: { auto in
-                model.settings.hazeColor = auto ? nil : (model.settings.hazeColor ?? RGBColor(r: 0.75, g: 0.78, b: 0.82))
+                model.target.hazeColor = auto ? nil : (model.target.hazeColor ?? RGBColor(r: 0.75, g: 0.78, b: 0.82))
             }
         )
     }
@@ -353,13 +369,13 @@ struct AdjustmentsPanel: View {
     private var hazeColor: Binding<CGColor> {
         Binding(
             get: {
-                let c = model.settings.hazeColor ?? RGBColor(r: 0.8, g: 0.8, b: 0.8)
+                let c = model.target.hazeColor ?? RGBColor(r: 0.8, g: 0.8, b: 0.8)
                 return CGColor(srgbRed: CGFloat(c.r), green: CGFloat(c.g), blue: CGFloat(c.b), alpha: 1)
             },
             set: { cg in
                 guard let srgb = cg.converted(to: CGColorSpace(name: CGColorSpace.sRGB)!, intent: .defaultIntent, options: nil),
                       let comps = srgb.components, comps.count >= 3 else { return }
-                model.settings.hazeColor = RGBColor(r: Double(comps[0]), g: Double(comps[1]), b: Double(comps[2]))
+                model.target.hazeColor = RGBColor(r: Double(comps[0]), g: Double(comps[1]), b: Double(comps[2]))
             }
         )
     }
@@ -457,6 +473,7 @@ struct PanelSection<Content: View>: View {
 
 struct AdjustSlider: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.editsBackground) private var background
     let title: String
     let key: WritableKeyPath<EditSettings, Double>
     var range: ClosedRange<Double> = -100...100
@@ -467,8 +484,8 @@ struct AdjustSlider: View {
         ValueSlider(
             title: title,
             value: Binding(
-                get: { model.settings[keyPath: key] },
-                set: { model.settings[keyPath: key] = $0 }
+                get: { background ? model.settings[keyPath: key] : model.target[keyPath: key] },
+                set: { if background { model.settings[keyPath: key] = $0 } else { model.target[keyPath: key] = $0 } }
             ),
             range: range,
             format: format,
@@ -688,5 +705,17 @@ extension EnvironmentValues {
     var panelReorder: PanelReorder? {
         get { self[PanelReorderKey.self] }
         set { self[PanelReorderKey.self] = newValue }
+    }
+}
+
+private struct EditsBackgroundKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
+extension EnvironmentValues {
+    /// True for tools that always change the Background (lens, crop, spots...), not the selected layer.
+    var editsBackground: Bool {
+        get { self[EditsBackgroundKey.self] }
+        set { self[EditsBackgroundKey.self] = newValue }
     }
 }

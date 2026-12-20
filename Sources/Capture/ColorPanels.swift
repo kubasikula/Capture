@@ -88,9 +88,9 @@ struct ColorEditorSection: View {
 
     var body: some View {
         PanelSection(title: "Color Editor", onReset: {
-            model.settings.colorBasic = Array(repeating: HSLAdjust(), count: ColorRange.allCases.count)
-            model.settings.colorAdvanced = []
-            model.settings.skinTone = SkinToneSettings()
+            model.target.colorBasic = Array(repeating: HSLAdjust(), count: ColorRange.allCases.count)
+            model.target.colorAdvanced = []
+            model.target.skinTone = SkinToneSettings()
         }) {
             SectionTabs(items: [(.basic, "Basic"), (.advanced, "Advanced"), (.skin, "Skin Tone")], selection: $tab)
             switch tab {
@@ -109,8 +109,8 @@ struct ColorEditorSection: View {
             }
             Text(model.selectedColorRange.name).font(.system(size: 11)).foregroundColor(.secondary)
             hslSliders(Binding(
-                get: { model.settings.colorBasic[model.selectedColorRange.rawValue] },
-                set: { model.settings.colorBasic[model.selectedColorRange.rawValue] = $0 }
+                get: { model.target.colorBasic[model.selectedColorRange.rawValue] },
+                set: { model.target.colorBasic[model.selectedColorRange.rawValue] = $0 }
             ))
             HStack {
                 Spacer()
@@ -121,7 +121,7 @@ struct ColorEditorSection: View {
 
     private func swatch(_ r: ColorRange) -> some View {
         let selected = model.selectedColorRange == r
-        let edited = !model.settings.colorBasic[r.rawValue].isZero
+        let edited = !model.target.colorBasic[r.rawValue].isZero
         return Button { model.selectedColorRange = r } label: {
             Group {
                 if r == .all {
@@ -145,19 +145,19 @@ struct ColorEditorSection: View {
         VStack(alignment: .leading, spacing: 6) {
             HStack(spacing: 8) {
                 RoundedRectangle(cornerRadius: 3)
-                    .fill(hueColor(model.settings.skinTone.center, s: model.settings.skinTone.targetSaturation,
-                                   l: model.settings.skinTone.targetLightness))
+                    .fill(hueColor(model.target.skinTone.center, s: model.target.skinTone.targetSaturation,
+                                   l: model.target.skinTone.targetLightness))
                     .frame(width: 22, height: 22)
                 Text("Skin color").font(.system(size: 12))
                 Spacer()
                 eyedropperButton(model, .skinTone, help: "Pick a typical skin tone")
             }
-            ValueSlider(title: "Range", value: $model.settings.skinTone.halfWidth, range: 5...60, format: "%.0f°", resetValue: 25)
-            hslSliders($model.settings.skinTone.adjust)
+            ValueSlider(title: "Range", value: $model.target.skinTone.halfWidth, range: 5...60, format: "%.0f°", resetValue: 25)
+            hslSliders($model.target.skinTone.adjust)
             Text("UNIFORMITY").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary).padding(.top, 4)
-            ValueSlider(title: "Hue", value: $model.settings.skinTone.uniformHue, range: 0...100, format: "%.0f", resetValue: 0)
-            ValueSlider(title: "Saturation", value: $model.settings.skinTone.uniformSaturation, range: 0...100, format: "%.0f", resetValue: 0)
-            ValueSlider(title: "Lightness", value: $model.settings.skinTone.uniformLightness, range: 0...100, format: "%.0f", resetValue: 0)
+            ValueSlider(title: "Hue", value: $model.target.skinTone.uniformHue, range: 0...100, format: "%.0f", resetValue: 0)
+            ValueSlider(title: "Saturation", value: $model.target.skinTone.uniformSaturation, range: 0...100, format: "%.0f", resetValue: 0)
+            ValueSlider(title: "Lightness", value: $model.target.skinTone.uniformLightness, range: 0...100, format: "%.0f", resetValue: 0)
         }
     }
 }
@@ -170,19 +170,19 @@ struct ColorBalanceSection: View {
     @State private var tab: Tab = .threeWay
 
     var body: some View {
-        PanelSection(title: "Color Balance", onReset: { model.settings.colorBalance = ColorBalanceSettings() }) {
+        PanelSection(title: "Color Balance", onReset: { model.target.colorBalance = ColorBalanceSettings() }) {
             SectionTabs(items: [(.master, "Master"), (.threeWay, "3-Way"), (.shadow, "Shadow"),
                                 (.midtone, "Midtone"), (.highlight, "Highlight")], selection: $tab)
             switch tab {
-            case .master: single($model.settings.colorBalance.master)
-            case .shadow: single($model.settings.colorBalance.shadow)
-            case .midtone: single($model.settings.colorBalance.midtone)
-            case .highlight: single($model.settings.colorBalance.highlight)
+            case .master: single($model.target.colorBalance.master)
+            case .shadow: single($model.target.colorBalance.shadow)
+            case .midtone: single($model.target.colorBalance.midtone)
+            case .highlight: single($model.target.colorBalance.highlight)
             case .threeWay:
                 HStack(alignment: .top, spacing: 6) {
-                    small("Shadow", $model.settings.colorBalance.shadow)
-                    small("Midtone", $model.settings.colorBalance.midtone)
-                    small("Highlight", $model.settings.colorBalance.highlight)
+                    small("Shadow", $model.target.colorBalance.shadow)
+                    small("Midtone", $model.target.colorBalance.midtone)
+                    small("Highlight", $model.target.colorBalance.highlight)
                 }
             }
         }
@@ -275,28 +275,28 @@ struct BlackWhiteSection: View {
     @State private var tab: Tab = .sensitivity
 
     var body: some View {
-        PanelSection(title: "Black & White", onReset: { model.settings.blackWhite = BlackWhiteSettings() },
+        PanelSection(title: "Black & White", onReset: { model.target.blackWhite = BlackWhiteSettings() },
                      startExpanded: false) {
-            Toggle("Enable Black & White", isOn: $model.settings.blackWhite.enabled)
+            Toggle("Enable Black & White", isOn: $model.target.blackWhite.enabled)
             SectionTabs(items: [(.sensitivity, "Color Sensitivity"), (.split, "Split Tones")], selection: $tab)
             switch tab {
             case .sensitivity:
-                ValueSlider(title: "Red", value: $model.settings.blackWhite.red, range: -100...100, format: "%+.0f", resetValue: 0)
-                ValueSlider(title: "Yellow", value: $model.settings.blackWhite.yellow, range: -100...100, format: "%+.0f", resetValue: 0)
-                ValueSlider(title: "Green", value: $model.settings.blackWhite.green, range: -100...100, format: "%+.0f", resetValue: 0)
-                ValueSlider(title: "Cyan", value: $model.settings.blackWhite.cyan, range: -100...100, format: "%+.0f", resetValue: 0)
-                ValueSlider(title: "Blue", value: $model.settings.blackWhite.blue, range: -100...100, format: "%+.0f", resetValue: 0)
-                ValueSlider(title: "Magenta", value: $model.settings.blackWhite.magenta, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Red", value: $model.target.blackWhite.red, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Yellow", value: $model.target.blackWhite.yellow, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Green", value: $model.target.blackWhite.green, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Cyan", value: $model.target.blackWhite.cyan, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Blue", value: $model.target.blackWhite.blue, range: -100...100, format: "%+.0f", resetValue: 0)
+                ValueSlider(title: "Magenta", value: $model.target.blackWhite.magenta, range: -100...100, format: "%+.0f", resetValue: 0)
             case .split:
                 Text("HIGHLIGHTS").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-                ValueSlider(title: "Hue", value: $model.settings.blackWhite.highlightHue, range: 0...360, format: "%.0f°",
+                ValueSlider(title: "Hue", value: $model.target.blackWhite.highlightHue, range: 0...360, format: "%.0f°",
                             resetValue: 40, track: rainbow)
-                ValueSlider(title: "Saturation", value: $model.settings.blackWhite.highlightSaturation, range: 0...100,
+                ValueSlider(title: "Saturation", value: $model.target.blackWhite.highlightSaturation, range: 0...100,
                             format: "%.0f", resetValue: 0)
                 Text("SHADOWS").font(.system(size: 10, weight: .semibold)).foregroundColor(.secondary)
-                ValueSlider(title: "Hue", value: $model.settings.blackWhite.shadowHue, range: 0...360, format: "%.0f°",
+                ValueSlider(title: "Hue", value: $model.target.blackWhite.shadowHue, range: 0...360, format: "%.0f°",
                             resetValue: 220, track: rainbow)
-                ValueSlider(title: "Saturation", value: $model.settings.blackWhite.shadowSaturation, range: 0...100,
+                ValueSlider(title: "Saturation", value: $model.target.blackWhite.shadowSaturation, range: 0...100,
                             format: "%.0f", resetValue: 0)
             }
         }
@@ -309,7 +309,7 @@ struct NormalizeSection: View {
     @EnvironmentObject var model: AppModel
 
     var body: some View {
-        PanelSection(title: "Normalize", onReset: { model.settings.normalize = NormalizeSettings() },
+        PanelSection(title: "Normalize", onReset: { model.target.normalize = NormalizeSettings() },
                      startExpanded: false) {
             Text("1. On the reference photo, pick the color to match (optional; without it the area becomes neutral gray). 2. On this photo, pick the area that should get that color.")
                 .font(.caption).foregroundColor(.secondary)
@@ -324,8 +324,8 @@ struct NormalizeSection: View {
                     .disabled(model.normalizeTarget == nil)
             }
             HStack(spacing: 10) {
-                swatch(model.settings.normalize.source)
-                Text(model.settings.normalize.isActive ? "Normalized" : "Area to normalize").font(.system(size: 12))
+                swatch(model.target.normalize.source)
+                Text(model.target.normalize.isActive ? "Normalized" : "Area to normalize").font(.system(size: 12))
                 Spacer()
                 eyedropperButton(model, .normalizeSource, help: "Pick the area to normalize")
             }

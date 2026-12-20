@@ -99,7 +99,7 @@ enum Bench {
             // Layers: +1 EV through a linear gradient (left full, right none) and a brush stroke.
             var ls = EditSettings()
             var layer = Layer(name: "Bench")
-            layer.adjust.exposure = 1
+            layer.settings.exposure = 1
             layer.gradients = [MaskGradient(kind: .linear, x0: 0.1, y0: 0.5, x1: 0.4, y1: 0.5)]
             layer.strokes = [MaskStroke(points: [0.8, 0.2, 0.85, 0.25, 0.9, 0.3], radius: 0.05, hardness: 50, flow: 100, erase: false)]
             ls.layers = [layer]

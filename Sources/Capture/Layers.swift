@@ -51,6 +51,14 @@ struct LayerAdjust: Codable, Equatable {
 
     var isEmpty: Bool { self == LayerAdjust() }
 
+    var asSettings: EditSettings {
+        var s = EditSettings()
+        s.exposure = exposure; s.contrast = contrast; s.brightness = brightness; s.saturation = saturation
+        s.highlights = highlights; s.shadows = shadows; s.clarity = clarity; s.dehaze = dehaze
+        s.sharpening = sharpness * 3
+        return s
+    }
+
     init() {}
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -67,7 +75,8 @@ struct Layer: Codable, Equatable, Identifiable {
     var name = "Layer"
     var enabled = true
     var opacity: Double = 100
-    var adjust = LayerAdjust()
+    /// The layer's own adjustments (any tool), applied where the mask is painted.
+    var settings = EditSettings()
     /// Start from a full mask (the whole photo) instead of an empty one.
     var filled = false
     var invert = false
@@ -79,13 +88,33 @@ struct Layer: Codable, Equatable, Identifiable {
 
     init(name: String) { self.name = name }
 
+    enum CodingKeys: String, CodingKey {
+        case id, name, enabled, opacity, settings, adjust, filled, invert, strokes, gradients, luma
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encode(id, forKey: .id); try c.encode(name, forKey: .name); try c.encode(enabled, forKey: .enabled)
+        try c.encode(opacity, forKey: .opacity); try c.encode(settings, forKey: .settings)
+        try c.encode(filled, forKey: .filled); try c.encode(invert, forKey: .invert)
+        try c.encode(strokes, forKey: .strokes); try c.encode(gradients, forKey: .gradients); try c.encode(luma, forKey: .luma)
+    }
+
+    static let neutral = EditSettings()
+    var hasAdjustments: Bool { settings != Layer.neutral }
+
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
         name = (try? c.decode(String.self, forKey: .name)) ?? "Layer"
         enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
         opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 100
-        adjust = (try? c.decode(LayerAdjust.self, forKey: .adjust)) ?? LayerAdjust()
+        if let s = try? c.decode(EditSettings.self, forKey: .settings) {
+            settings = s
+        } else if let a = try? c.decode(LayerAdjust.self, forKey: .adjust) {
+            // Layers saved by version 0.1.30 had a few sliders of their own.
+            settings = a.asSettings
+        }
         filled = (try? c.decode(Bool.self, forKey: .filled)) ?? false
         invert = (try? c.decode(Bool.self, forKey: .invert)) ?? false
         strokes = (try? c.decode([MaskStroke].self, forKey: .strokes)) ?? []
@@ -126,7 +155,7 @@ enum Layers {
     """)
 
     static func isNeeded(_ s: EditSettings) -> Bool {
-        s.layers.contains { $0.enabled && $0.hasMask && !$0.adjust.isEmpty && $0.opacity > 0 }
+        s.layers.contains { $0.enabled && $0.hasMask && $0.hasAdjustments && $0.opacity > 0 }
     }
 
     /// Full size of the uncropped photo the masks are drawn on, and where the crop sits in it.
@@ -141,13 +170,13 @@ enum Layers {
     }
 
     /// Applies every layer on top of the background adjustments.
-    static func apply(_ s: EditSettings, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
+    static func apply(_ s: EditSettings, _ input: CIImage, _ ctx: RenderContext, pxScale: CGFloat = 1) -> CIImage {
         guard isNeeded(s) else { return input }
         var img = input
         let e = input.extent
-        for layer in s.layers where layer.enabled && layer.hasMask && !layer.adjust.isEmpty && layer.opacity > 0 {
+        for layer in s.layers where layer.enabled && layer.hasMask && layer.hasAdjustments && layer.opacity > 0 {
             guard let mask = mask(layer, s, base: img) else { continue }
-            let adjusted = adjust(layer.adjust, img, ctx)
+            let adjusted = adjust(layer.settings, background: s, img, ctx, pxScale: pxScale)
             img = adjusted.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: img,
                 kCIInputMaskImageKey: mask,
@@ -313,28 +342,19 @@ enum Layers {
     }
 
     /// The layer's own adjustments, applied to the whole image (the mask limits them later).
-    static func adjust(_ a: LayerAdjust, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
-        var ls = EditSettings()
-        ls.exposure = a.exposure
-        ls.contrast = a.contrast
-        ls.brightness = a.brightness
-        ls.saturation = a.saturation
-        ls.highlights = a.highlights
-        ls.shadows = a.shadows
-        ls.clarity = a.clarity
-        ls.dehaze = a.dehaze
-        if a.temperature != 0 || a.tint != 0 {
-            ls.wbKelvin = ctx.asShotKelvin + a.temperature * 30
-            ls.wbTint = ctx.asShotTint + a.tint * 0.5
-        }
-        var img = Pipeline.tone(ls, input, ctx)
+    /// White balance in a layer is relative to the Background's.
+    static func adjust(_ layerSettings: EditSettings, background: EditSettings, _ input: CIImage,
+                       _ ctx: RenderContext, pxScale: CGFloat) -> CIImage {
+        var ls = layerSettings
+        ls.layers = []
+        ls.spots = []
+        ls.baseCurve = .standard
+        var lctx = ctx
+        lctx.asShotKelvin = background.wbKelvin ?? ctx.asShotKelvin
+        lctx.asShotTint = background.wbTint ?? ctx.asShotTint
+        var img = Pipeline.tone(ls, input, lctx)
         img = Pipeline.local(ls, img)
-        if a.sharpness > 0 {
-            let e = img.extent
-            img = img.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
-                kCIInputRadiusKey: 1.5, kCIInputIntensityKey: a.sharpness / 100 * 1.5,
-            ]).cropped(to: e)
-        }
+        img = Detail.apply(ls, img, pxScale: pxScale)
         return img
     }
 }

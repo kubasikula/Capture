@@ -82,10 +82,10 @@ struct SharpeningSection: View {
 
     var body: some View {
         PanelSection(title: "Sharpening", onReset: {
-            model.settings.sharpening = 0
-            model.settings.sharpenRadius = 0.8
-            model.settings.sharpenThreshold = 1
-            model.settings.haloSuppression = 0
+            model.target.sharpening = 0
+            model.target.sharpenRadius = 0.8
+            model.target.sharpenThreshold = 1
+            model.target.haloSuppression = 0
         }) {
             AdjustSlider(title: "Amount", key: \.sharpening, range: 0...1000, format: "%.0f")
             AdjustSlider(title: "Radius", key: \.sharpenRadius, range: 0.2...2.5, format: "%.1f")
@@ -103,10 +103,10 @@ struct NoiseReductionSection: View {
 
     var body: some View {
         PanelSection(title: "Noise Reduction", onReset: {
-            model.settings.noiseReduction = 0
-            model.settings.nrDetails = 50
-            model.settings.nrColor = 0
-            model.settings.nrSinglePixel = 0
+            model.target.noiseReduction = 0
+            model.target.nrDetails = 50
+            model.target.nrColor = 0
+            model.target.nrSinglePixel = 0
         }) {
             AdjustSlider(title: "Luminance", key: \.noiseReduction, range: 0...100, format: "%.0f")
             AdjustSlider(title: "Details", key: \.nrDetails, range: 0...100, format: "%.0f")
@@ -121,11 +121,11 @@ struct FilmGrainSection: View {
 
     var body: some View {
         PanelSection(title: "Film Grain", onReset: {
-            model.settings.grainType = .fine
-            model.settings.grainImpact = 0
-            model.settings.grainSize = 50
+            model.target.grainType = .fine
+            model.target.grainImpact = 0
+            model.target.grainSize = 50
         }) {
-            Picker("Type", selection: $model.settings.grainType) {
+            Picker("Type", selection: $model.target.grainType) {
                 ForEach(GrainType.allCases) { Text($0.rawValue).tag($0) }
             }
             AdjustSlider(title: "Impact", key: \.grainImpact, range: 0...100, format: "%.0f")
@@ -139,8 +139,8 @@ struct MoireSection: View {
 
     var body: some View {
         PanelSection(title: "Moire", onReset: {
-            model.settings.moireAmount = 0
-            model.settings.moirePattern = 8
+            model.target.moireAmount = 0
+            model.target.moirePattern = 8
         }) {
             AdjustSlider(title: "Amount", key: \.moireAmount, range: 0...100, format: "%.0f")
             AdjustSlider(title: "Pattern", key: \.moirePattern, range: 1...30, format: "%.0f")

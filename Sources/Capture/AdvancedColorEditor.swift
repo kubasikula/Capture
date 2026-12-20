@@ -8,13 +8,13 @@ struct AdvancedColorEditor: View {
 
     private var index: Int? {
         guard let id = model.selectedAdvancedID else { return nil }
-        return model.settings.colorAdvanced.firstIndex { $0.id == id }
+        return model.target.colorAdvanced.firstIndex { $0.id == id }
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             ZStack(alignment: .bottomTrailing) {
-                ColorRangeWheel(ranges: $model.settings.colorAdvanced, selectedID: $model.selectedAdvancedID)
+                ColorRangeWheel(ranges: $model.target.colorAdvanced, selectedID: $model.selectedAdvancedID)
                     .frame(height: 230)
                     .frame(maxWidth: .infinity)
                 Button {
@@ -33,8 +33,8 @@ struct AdvancedColorEditor: View {
                 .help("Shows the selected range in color and everything else in gray")
             if let i = index {
                 let r = Binding(
-                    get: { model.settings.colorAdvanced[i] },
-                    set: { model.settings.colorAdvanced[i] = $0 }
+                    get: { model.target.colorAdvanced[i] },
+                    set: { model.target.colorAdvanced[i] = $0 }
                 )
                 ValueSlider(title: "Smoothness", value: r.smoothness, range: 0...100, format: "%.0f", resetValue: 20)
                 ValueSlider(title: "Hue", value: r.adjust.hue, range: -100...100, format: "%.1f", resetValue: 0)
@@ -65,23 +65,23 @@ struct AdvancedColorEditor: View {
             .frame(height: 22)
             .background(Color(white: 0.18))
 
-            ForEach(model.settings.colorAdvanced) { range in
+            ForEach(model.target.colorAdvanced) { range in
                 row(range)
             }
             HStack(spacing: 12) {
                 Button {
                     var r = CustomColorRange(center: 0, saturation: 0.6, lightness: 0.5)
                     if let i = index {
-                        r.center = (model.settings.colorAdvanced[i].center + 60).truncatingRemainder(dividingBy: 360)
+                        r.center = (model.target.colorAdvanced[i].center + 60).truncatingRemainder(dividingBy: 360)
                     }
-                    model.settings.colorAdvanced.append(r)
+                    model.target.colorAdvanced.append(r)
                     model.selectedAdvancedID = r.id
                 } label: { Image(systemName: "plus") }
                 .help("Add a range")
                 Button {
                     if let i = index {
-                        model.settings.colorAdvanced.remove(at: i)
-                        model.selectedAdvancedID = model.settings.colorAdvanced.last?.id
+                        model.target.colorAdvanced.remove(at: i)
+                        model.selectedAdvancedID = model.target.colorAdvanced.last?.id
                     }
                 } label: { Image(systemName: "minus") }
                 .disabled(index == nil)
@@ -99,8 +99,8 @@ struct AdvancedColorEditor: View {
         let (r, g, b) = HSL.toRGB(range.center, range.pickedSaturation, range.pickedLightness)
         return HStack(spacing: 0) {
             Button {
-                if let i = model.settings.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
-                    model.settings.colorAdvanced[i].enabled.toggle()
+                if let i = model.target.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
+                    model.target.colorAdvanced[i].enabled.toggle()
                 }
             } label: {
                 Image(systemName: range.enabled ? "checkmark.square.fill" : "square")
@@ -125,19 +125,19 @@ struct AdvancedColorEditor: View {
         .onTapGesture { model.selectedAdvancedID = range.id }
         .contextMenu {
             Button(range.enabled ? "Turn Off" : "Turn On") {
-                if let i = model.settings.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
-                    model.settings.colorAdvanced[i].enabled.toggle()
+                if let i = model.target.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
+                    model.target.colorAdvanced[i].enabled.toggle()
                 }
             }
             Button("Reset Adjustments") {
-                if let i = model.settings.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
-                    model.settings.colorAdvanced[i].adjust = HSLAdjust()
+                if let i = model.target.colorAdvanced.firstIndex(where: { $0.id == range.id }) {
+                    model.target.colorAdvanced[i].adjust = HSLAdjust()
                 }
             }
             Divider()
             Button("Delete Range") {
-                model.settings.colorAdvanced.removeAll { $0.id == range.id }
-                if model.selectedAdvancedID == range.id { model.selectedAdvancedID = model.settings.colorAdvanced.last?.id }
+                model.target.colorAdvanced.removeAll { $0.id == range.id }
+                if model.selectedAdvancedID == range.id { model.selectedAdvancedID = model.target.colorAdvanced.last?.id }
             }
         }
     }

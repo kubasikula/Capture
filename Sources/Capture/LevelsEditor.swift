@@ -11,8 +11,8 @@ struct LevelsEditor: View {
     private var target: LevelsTarget { model.levelsTarget }
 
     private var channel: LevelsChannel {
-        get { model.settings.levels[target] }
-        nonmutating set { model.settings.levels[target] = newValue }
+        get { model.target.levels[target] }
+        nonmutating set { model.target.levels[target] = newValue }
     }
 
     var body: some View {

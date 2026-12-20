@@ -1007,6 +1007,27 @@ final class AppModel: ObservableObject {
 
     var selectedLayer: Layer? { settings.layers.first { $0.id == selectedLayerID } }
 
+    /// White balance a layer starts from: the Background's (as shot for the Background itself).
+    var targetBaseKelvin: Double { selectedLayer != nil ? (settings.wbKelvin ?? asShotKelvin) : asShotKelvin }
+    var targetBaseTint: Double { selectedLayer != nil ? (settings.wbTint ?? asShotTint) : asShotTint }
+
+    /// What the adjustment tools change: the selected layer's settings, or the Background.
+    var target: EditSettings {
+        get {
+            if let id = selectedLayerID, let l = settings.layers.first(where: { $0.id == id }) { return l.settings }
+            return settings
+        }
+        set {
+            if let id = selectedLayerID, let i = settings.layers.firstIndex(where: { $0.id == id }) {
+                var v = newValue
+                v.layers = []
+                settings.layers[i].settings = v
+            } else {
+                settings = newValue
+            }
+        }
+    }
+
     func addLayer(filled: Bool = false) {
         var layer = Layer(name: "Layer \(settings.layers.count + 1)")
         layer.filled = filled
@@ -1228,8 +1249,8 @@ final class AppModel: ObservableObject {
                 guard let c = renderer.sample(raw, at: p), c.r + c.g + c.b > 0.0005 else { return }
                 let wb = renderer.whiteBalance(neutralizing: c, context: ctx)
                 DispatchQueue.main.async {
-                    self?.settings.wbKelvin = (wb.kelvin).rounded()
-                    self?.settings.wbTint = (wb.tint * 10).rounded() / 10
+                    self?.target.wbKelvin = (wb.kelvin).rounded()
+                    self?.target.wbTint = (wb.tint * 10).rounded() / 10
                 }
             case .colorBasic, .colorAdvanced, .skinTone:
                 var base = s
@@ -1254,12 +1275,12 @@ final class AppModel: ObservableObject {
                         }
                     case .colorAdvanced:
                         let range = CustomColorRange(center: hsl.h, saturation: hsl.s, lightness: hsl.l)
-                        self.settings.colorAdvanced.append(range)
+                        self.target.colorAdvanced.append(range)
                         self.selectedAdvancedID = range.id
                     default:
-                        self.settings.skinTone.center = hsl.h
-                        self.settings.skinTone.targetSaturation = hsl.s
-                        self.settings.skinTone.targetLightness = hsl.l
+                        self.target.skinTone.center = hsl.h
+                        self.target.skinTone.targetSaturation = hsl.s
+                        self.target.skinTone.targetLightness = hsl.l
                         self.pickMode = .none
                     }
                 }
@@ -1279,7 +1300,7 @@ final class AppModel: ObservableObject {
                     } else {
                         // Without a picked target, make the area neutral gray of the same brightness.
                         let gray = (c.r + c.g + c.b) / 3
-                        self.settings.normalize = NormalizeSettings(
+                        self.target.normalize = NormalizeSettings(
                             source: c, target: self.normalizeTarget ?? RGBColor(r: gray, g: gray, b: gray))
                     }
                 }
@@ -1291,7 +1312,7 @@ final class AppModel: ObservableObject {
                 guard let c = renderer.sample(img, at: p, linear: false) else { return }
                 DispatchQueue.main.async {
                     guard let self = self else { return }
-                    var ch = self.settings.levels[target]
+                    var ch = self.target.levels[target]
                     let value: Double
                     switch target {
                     case .rgb: value = mode == .levelsBlack ? min(c.r, c.g, c.b) : max(c.r, c.g, c.b)
@@ -1304,7 +1325,7 @@ final class AppModel: ObservableObject {
                     } else {
                         ch.inWhite = max(min(1, value), ch.inBlack + 0.02)
                     }
-                    self.settings.levels[target] = ch
+                    self.target.levels[target] = ch
                 }
             }
         }
