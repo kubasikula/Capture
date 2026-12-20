@@ -196,8 +196,12 @@ struct MaskOverlay: View {
                     for q in live.dropFirst() { p.addLine(to: q) }
                     if live.count == 1 { p.addLine(to: CGPoint(x: live[0].x + 0.1, y: live[0].y)) }
                 }
-                .stroke(model.pickMode == .maskErase ? Color.white.opacity(0.35) : Color.red.opacity(0.4),
-                        style: StrokeStyle(lineWidth: r * 2, lineCap: .round, lineJoin: .round))
+                .stroke(model.pickMode == .maskErase ? Color.white : Color.red,
+                        style: StrokeStyle(lineWidth: r * 2 * CGFloat(0.55 + 0.45 * model.brushHardness / 100),
+                                           lineCap: .round, lineJoin: .round))
+                // Soft edges and strength as the brush will paint them.
+                .blur(radius: r * CGFloat(1 - model.brushHardness / 100) * 0.45)
+                .opacity(0.15 + 0.35 * model.brushFlow / 100)
                 .allowsHitTesting(false)
             }
             if isBrush, let h = hover {

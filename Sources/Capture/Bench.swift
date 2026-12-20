@@ -109,6 +109,25 @@ enum Bench {
             lap("render with a layer (gradient + brush)")
             _ = Renderer.shared.renderForDisplay(Pipeline.apply(ls, to: b.proxy, context: b.context))
             lap("render with a layer again")
+            // Brush profile: +1 EV through one horizontal stroke; brightness ratio - 1 = mask value.
+            for (hard, flow) in [(0.0, 100.0), (100.0, 100.0), (50.0, 50.0)] {
+                var bl = Layer(name: "Brush")
+                bl.settings.exposure = 1
+                bl.strokes = [MaskStroke(points: [0.2, 0.5, 0.8, 0.5], radius: 0.05, hardness: hard, flow: flow, erase: false)]
+                var bs = EditSettings(); bs.layers = [bl]
+                let out = Pipeline.apply(bs, to: b.proxy, context: b.context)
+                let e = base.extent
+                let rPx = 0.05 * Double(max(e.width, e.height))
+                var line = String(format: "  brush hardness %.0f flow %.0f, mask at 0/0.3/0.6/0.9 r:", hard, flow)
+                for f in [0.0, 0.3, 0.6, 0.9] {
+                    let y = 0.5 + f * rPx / Double(e.height)
+                    if let x0 = Renderer.shared.sample(base, at: CGPoint(x: 0.5, y: y), radius: 1),
+                       let x1 = Renderer.shared.sample(out, at: CGPoint(x: 0.5, y: y), radius: 1) {
+                        line += String(format: " %.2f", x1.g / max(0.0001, x0.g) - 1)
+                    }
+                }
+                print(line)
+            }
             // A heavily painted mask: 40 strokes of 60 points, then one more stroke added.
             var heavy = layer
             heavy.strokes = (0..<40).map { k in
