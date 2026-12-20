@@ -76,6 +76,11 @@ enum LibRawDecoder {
         raw.pointee.params.output_color = 1   // sRGB primaries
         raw.pointee.params.no_auto_bright = 0
         raw.pointee.params.highlight = 0      // clip highlights
+        if !preview && Thread.current.threadDictionary[cancellableKey] != nil {
+            // Full resolution for on-screen checking (Focus, 100 %): PPG demosaicing is several
+            // times faster than the default AHD and looks the same at 100 %. Export keeps AHD.
+            raw.pointee.params.user_qual = 2
+        }
         if preview {
             // Half resolution without full demosaicing: several times faster,
             // and still larger than the on-screen preview (works for Bayer and X-Trans).

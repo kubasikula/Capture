@@ -160,6 +160,10 @@ enum Bench {
         print(String(format: "%8.0f ms  full-resolution decode alone (%@), memory %d MB",
                      Date().timeIntervalSince(t) * 1000, full.map { "\(Int($0.0.extent.width))x\(Int($0.0.extent.height))" } ?? "failed", residentMB()))
 
+        let tp = Date()
+        let fast = try? LibRawDecoder.cancellableFull { try LibRawDecoder.decode(url: url, preview: false) }
+        print(String(format: "%8.0f ms  full-resolution decode for Focus/100 %% (PPG, %@), memory %d MB",
+                     Date().timeIntervalSince(tp) * 1000, fast == nil ? "failed" : "ok", residentMB()))
         // Builder: from the far end of the folder, one by one.
         let builder = Thread {
             for c in copies.reversed() { autoreleasepool { _ = try? ImageLoader.load(url: c, preferred: e, storeNow: true) } }

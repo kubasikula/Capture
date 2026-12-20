@@ -119,7 +119,8 @@ final class AppModel: ObservableObject {
     private var detailWork: DispatchWorkItem?
     private var detailGeneration = 0
     private var fullImage: (url: URL, image: CIImage)?
-    private let detailQueue = DispatchQueue(label: "capture.detail", qos: .userInitiated)
+    // Below the photo being opened, so a full-resolution decode never slows down opening.
+    private let detailQueue = DispatchQueue(label: "capture.detail", qos: .utility)
     @Published var showExport = false
     @Published var exportStatus: String?
     @Published var rawEngine: RawEngine = RawEngine(rawValue: UserDefaults.standard.string(forKey: "rawEngine") ?? "") ?? .apple {
@@ -448,7 +449,7 @@ final class AppModel: ObservableObject {
                     DispatchQueue.main.sync {
                         guard let self = self else { stop = true; return }
                         stop = self.buildGeneration != gen || self.rawEngine != engine
-                        busy = self.isLoading || self.isUpgrading
+                        busy = self.isLoading || self.isUpgrading || self.isLoadingDetail
                         skip = self.cache[url] != nil
                     }
                     if stop { return }
@@ -929,7 +930,7 @@ final class AppModel: ObservableObject {
         // The first focus view of a photo needs the slow full-resolution decode:
         // start it only once the pointer rests, not while just passing over the photo.
         let ready = fullImage?.url != nil && fullImage?.url == loaded?.url
-        DispatchQueue.main.asyncAfter(deadline: .now() + (ready ? 0.15 : 0.8), execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (ready ? 0.15 : 1.5), execute: work)
     }
 
     func refreshFocus() { if focusActive { renderFocus() } }
