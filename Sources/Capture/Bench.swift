@@ -77,6 +77,19 @@ enum Bench {
             lap("first render for display")
             _ = Renderer.shared.renderForDisplay(Pipeline.apply(EditSettings(), to: b.proxy, context: b.context))
             lap("second render for display")
+            let info = ImageLoader.shotInfo(for: url)
+            lap("shotInfo (lens: \(info.lens ?? "none"), \(info.focalLength ?? 0) mm, f/\(info.aperture ?? 0))")
+            if let entry = LensProfiles.match(info.lens) {
+                var ctx = b.context
+                ctx.lens = LensProfiles.correction(for: entry, focal: info.focalLength, aperture: info.aperture)
+                lap("lens profile match: \(entry.name) (of \(LensProfiles.all.count))")
+                _ = Renderer.shared.renderForDisplay(Pipeline.apply(EditSettings(), to: b.proxy, context: ctx))
+                lap("render with lens profile")
+                _ = Renderer.shared.renderForDisplay(Pipeline.apply(EditSettings(), to: b.proxy, context: ctx))
+                lap("render with lens profile again")
+            } else {
+                lap("no lens profile match (profiles loaded: \(LensProfiles.all.count))")
+            }
             if let cg = cg {
                 _ = Renderer.shared.histogram(of: cg)
                 lap("histogram")

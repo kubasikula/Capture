@@ -92,7 +92,7 @@ struct CropSection: View {
                 }
                 Button { model.cropMode.toggle() } label: { Image(systemName: "crop") }
                     .foregroundColor(model.cropMode ? .accentColor : .primary)
-                    .help("Crop (⌘K). Enter confirms, Esc cancels.")
+                    .help("Crop (C). Enter confirms, Esc cancels.")
             }
             HStack {
                 Text("Size").font(.system(size: 12))

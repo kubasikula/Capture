@@ -307,6 +307,10 @@ final class AppModel: ObservableObject {
             tool = .hand
         case "f":
             setFullScreenView(!fullScreenView)
+        case "c":
+            guard selected != nil else { return false }
+            pickMode = .none
+            cropMode.toggle()
         default:
             let n = Self.digitKeyCodes[event.keyCode] ?? Int(chars)
             guard let n = n, (0...5).contains(n), selected != nil else { return false }

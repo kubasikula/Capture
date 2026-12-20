@@ -86,6 +86,18 @@ struct FilmstripView: View {
                             withAnimation { proxy.scrollTo(sel, anchor: .center) }
                         }
                     }
+                    // The list can be rebuilt (new ratings, filters, full screen, panels);
+                    // keep the photo being edited in view instead of jumping to the top.
+                    .onChange(of: model.files) { _ in
+                        if let sel = model.selected {
+                            DispatchQueue.main.async { proxy.scrollTo(sel, anchor: .center) }
+                        }
+                    }
+                    .onAppear {
+                        if let sel = model.selected {
+                            DispatchQueue.main.async { proxy.scrollTo(sel, anchor: .center) }
+                        }
+                    }
                 }
             }
             Divider()
