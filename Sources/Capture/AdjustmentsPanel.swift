@@ -105,7 +105,7 @@ struct AdjustmentsPanel: View {
     static let defaultOrder: [AdjustPage: [String]] = [
         .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
         .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
-        .exposure: ["exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
+        .exposure: ["layers", "exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
         .details: ["navigator", "focus", "sharpening", "noise", "grain", "spots", "moire", "settings"],
     ]
 
@@ -130,6 +130,7 @@ struct AdjustmentsPanel: View {
         case "noise": NoiseReductionSection()
         case "grain": FilmGrainSection()
         case "spots": SpotRemovalSection()
+        case "layers": LayersSection()
         case "moire": MoireSection()
         case "lensCorrection": LensCorrectionSection()
         case "purple": PurpleFringingSection()

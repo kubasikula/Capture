@@ -86,6 +86,9 @@ struct ViewerView: View {
                         if model.pickMode == .spot && !model.cropMode {
                             SpotOverlay(imageRect: rect)
                                 .frame(width: geo.size.width, height: geo.size.height)
+                        } else if model.pickMode.isMaskTool && !model.cropMode {
+                            MaskOverlay(imageRect: rect)
+                                .frame(width: geo.size.width, height: geo.size.height)
                         } else if model.pickMode != .none && !model.cropMode {
                             PickerOverlay(imageRect: rect)
                                 .frame(width: geo.size.width, height: geo.size.height)

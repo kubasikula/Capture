@@ -1,0 +1,340 @@
+import Foundation
+import CoreImage
+import CoreGraphics
+
+// MARK: - Model
+
+/// One painted stroke of a layer mask. Points are normalized to the rotated, uncropped
+/// photo (0...1, top-left origin); the radius is a fraction of the photo's long side.
+struct MaskStroke: Codable, Equatable, Hashable {
+    var points: [Double] = []      // x0, y0, x1, y1, ...
+    var radius: Double = 0.03
+    var hardness: Double = 50      // 0...100
+    var flow: Double = 100         // 0...100
+    var erase = false
+}
+
+enum MaskGradientKind: String, Codable { case linear, radial }
+
+/// A gradient in a layer mask. Linear: full effect at (x0, y0), none at (x1, y1).
+/// Radial: center (x0, y0), edge (x1, y1); `feather` softens the edge (0...100).
+struct MaskGradient: Codable, Equatable, Hashable, Identifiable {
+    var id = UUID()
+    var kind: MaskGradientKind = .linear
+    var x0: Double, y0: Double, x1: Double, y1: Double
+    var feather: Double = 50
+    var invert = false
+}
+
+/// Limits the mask to a range of brightness (0...100), with soft edges.
+struct LumaRange: Codable, Equatable {
+    var enabled = false
+    var low: Double = 0
+    var high: Double = 100
+    var falloff: Double = 20
+    var invert = false
+}
+
+/// The adjustments a layer applies where its mask is painted.
+struct LayerAdjust: Codable, Equatable {
+    var exposure: Double = 0        // EV, -4...4
+    var contrast: Double = 0
+    var brightness: Double = 0
+    var saturation: Double = 0
+    var highlights: Double = 0
+    var shadows: Double = 0
+    var temperature: Double = 0     // -100...100, warmer to the right
+    var tint: Double = 0            // -100...100
+    var clarity: Double = 0
+    var dehaze: Double = 0
+    var sharpness: Double = 0       // 0...100
+
+    var isEmpty: Bool { self == LayerAdjust() }
+
+    init() {}
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        func v(_ k: CodingKeys) -> Double { (try? c.decode(Double.self, forKey: k)) ?? 0 }
+        exposure = v(.exposure); contrast = v(.contrast); brightness = v(.brightness)
+        saturation = v(.saturation); highlights = v(.highlights); shadows = v(.shadows)
+        temperature = v(.temperature); tint = v(.tint); clarity = v(.clarity)
+        dehaze = v(.dehaze); sharpness = v(.sharpness)
+    }
+}
+
+struct Layer: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var name = "Layer"
+    var enabled = true
+    var opacity: Double = 100
+    var adjust = LayerAdjust()
+    /// Start from a full mask (the whole photo) instead of an empty one.
+    var filled = false
+    var invert = false
+    var strokes: [MaskStroke] = []
+    var gradients: [MaskGradient] = []
+    var luma = LumaRange()
+
+    var hasMask: Bool { filled || !strokes.isEmpty || !gradients.isEmpty }
+
+    init(name: String) { self.name = name }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        name = (try? c.decode(String.self, forKey: .name)) ?? "Layer"
+        enabled = (try? c.decode(Bool.self, forKey: .enabled)) ?? true
+        opacity = (try? c.decode(Double.self, forKey: .opacity)) ?? 100
+        adjust = (try? c.decode(LayerAdjust.self, forKey: .adjust)) ?? LayerAdjust()
+        filled = (try? c.decode(Bool.self, forKey: .filled)) ?? false
+        invert = (try? c.decode(Bool.self, forKey: .invert)) ?? false
+        strokes = (try? c.decode([MaskStroke].self, forKey: .strokes)) ?? []
+        gradients = (try? c.decode([MaskGradient].self, forKey: .gradients)) ?? []
+        luma = (try? c.decode(LumaRange.self, forKey: .luma)) ?? LumaRange()
+    }
+}
+
+// MARK: - Rendering
+
+enum Layers {
+    private static let lumaKernel = CIColorKernel(source: """
+    kernel vec4 capLumaRange(__sample m, __sample s, float lo, float hi, float f, float inv) {
+        vec3 c = clamp(s.rgb, 0.0, 1.0);
+        float lin = dot(c, vec3(0.2126, 0.7152, 0.0722));
+        float l = mix(lin * 12.92, 1.055 * pow(max(lin, 0.0), 1.0 / 2.4) - 0.055, step(0.0031308, lin));
+        float a = mix(smoothstep(lo - f, lo, l), 1.0, step(lo, 0.0));
+        float b = mix(1.0 - smoothstep(hi, hi + f, l), 1.0, step(1.0, hi));
+        float w = a * b;
+        w = mix(w, 1.0 - w, inv);
+        float v = m.r * w;
+        return vec4(v, v, v, 1.0);
+    }
+    """)
+
+    private static let scaleKernel = CIColorKernel(source: """
+    kernel vec4 capMaskScale(__sample m, float k, float inv) {
+        float v = clamp(mix(m.r, 1.0 - m.r, inv), 0.0, 1.0) * k;
+        return vec4(v, v, v, 1.0);
+    }
+    """)
+
+    private static let overlayKernel = CIColorKernel(source: """
+    kernel vec4 capMaskOverlay(__sample s, __sample m) {
+        float a = clamp(m.r, 0.0, 1.0) * 0.55;
+        return vec4(mix(s.rgb, vec3(1.0, 0.1, 0.1), a), s.a);
+    }
+    """)
+
+    static func isNeeded(_ s: EditSettings) -> Bool {
+        s.layers.contains { $0.enabled && $0.hasMask && !$0.adjust.isEmpty && $0.opacity > 0 }
+    }
+
+    /// Full size of the uncropped photo the masks are drawn on, and where the crop sits in it.
+    private static func frame(_ s: EditSettings, _ img: CIImage) -> (size: CGSize, offset: CGPoint) {
+        let e = img.extent
+        let c = s.crop
+        if c.isFull { return (e.size, .zero) }
+        let w = e.width / CGFloat(max(0.0001, c.width))
+        let h = e.height / CGFloat(max(0.0001, c.height))
+        return (CGSize(width: w, height: h),
+                CGPoint(x: (CGFloat(c.x) * w).rounded(), y: (CGFloat(1 - c.y - c.height) * h).rounded()))
+    }
+
+    /// Applies every layer on top of the background adjustments.
+    static func apply(_ s: EditSettings, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
+        guard isNeeded(s) else { return input }
+        var img = input
+        let e = input.extent
+        for layer in s.layers where layer.enabled && layer.hasMask && !layer.adjust.isEmpty && layer.opacity > 0 {
+            guard let mask = mask(layer, s, base: img) else { continue }
+            let adjusted = adjust(layer.adjust, img, ctx)
+            img = adjusted.applyingFilter("CIBlendWithMask", parameters: [
+                kCIInputBackgroundImageKey: img,
+                kCIInputMaskImageKey: mask,
+            ]).cropped(to: e)
+        }
+        return img
+    }
+
+    /// The layer's mask over `base` (the image as it is before this layer), opacity included.
+    static func mask(_ layer: Layer, _ s: EditSettings, base: CIImage, includeOpacity: Bool = true) -> CIImage? {
+        let e = base.extent
+        let (size, offset) = frame(s, base)
+        guard size.width >= 2, size.height >= 2 else { return nil }
+        // In the uncropped frame, origin at bottom-left.
+        var m = CIImage(color: CIColor(red: layer.filled ? 1 : 0, green: layer.filled ? 1 : 0, blue: layer.filled ? 1 : 0))
+            .cropped(to: CGRect(origin: .zero, size: size))
+
+        for g in layer.gradients {
+            if let gi = gradient(g, size: size) {
+                m = gi.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: m])
+            }
+        }
+        if !layer.strokes.isEmpty, let painted = strokesImage(layer, size: size) {
+            m = paint(painted, onto: m)
+        }
+        // Into the cropped photo's coordinates.
+        m = m.transformed(by: CGAffineTransform(translationX: e.minX - offset.x, y: e.minY - offset.y))
+            .cropped(to: e)
+
+        if layer.luma.enabled, let k = lumaKernel {
+            let l = layer.luma
+            m = k.apply(extent: e, arguments: [m, base, l.low / 100, l.high / 100,
+                                               max(0.002, l.falloff / 100 * 0.5), l.invert ? 1.0 : 0.0]) ?? m
+        }
+        if let k = scaleKernel {
+            m = k.apply(extent: e, arguments: [m, includeOpacity ? layer.opacity / 100 : 1.0,
+                                               layer.invert ? 1.0 : 0.0]) ?? m
+        }
+        return m
+    }
+
+    /// The edited photo with the selected layer's mask shown in red.
+    static func overlay(_ edited: CIImage, _ layer: Layer, _ s: EditSettings) -> CIImage {
+        guard let m = mask(layer, s, base: edited, includeOpacity: false), let k = overlayKernel else { return edited }
+        return k.apply(extent: edited.extent, arguments: [edited, m]) ?? edited
+    }
+
+    private static func gradient(_ g: MaskGradient, size: CGSize) -> CIImage? {
+        let p0 = CGPoint(x: CGFloat(g.x0) * size.width, y: CGFloat(1 - g.y0) * size.height)
+        let p1 = CGPoint(x: CGFloat(g.x1) * size.width, y: CGFloat(1 - g.y1) * size.height)
+        let on = CIColor(red: 1, green: 1, blue: 1), off = CIColor(red: 0, green: 0, blue: 0)
+        let rect = CGRect(origin: .zero, size: size)
+        switch g.kind {
+        case .linear:
+            return CIFilter(name: "CISmoothLinearGradient", parameters: [
+                "inputPoint0": CIVector(cgPoint: p0), "inputPoint1": CIVector(cgPoint: p1),
+                "inputColor0": g.invert ? off : on, "inputColor1": g.invert ? on : off,
+            ])?.outputImage?.cropped(to: rect)
+        case .radial:
+            let r = max(1, hypot(p1.x - p0.x, p1.y - p0.y))
+            let inner = r * CGFloat(1 - min(0.98, g.feather / 100))
+            return CIFilter(name: "CIRadialGradient", parameters: [
+                "inputCenter": CIVector(cgPoint: p0), "inputRadius0": inner, "inputRadius1": r,
+                "inputColor0": g.invert ? off : on, "inputColor1": g.invert ? on : off,
+            ])?.outputImage?.cropped(to: rect)
+        }
+    }
+
+    private static let paintKernel = CIColorKernel(source: """
+    kernel vec4 capMaskPaint(__sample m, __sample p) {
+        float v = max(m.r, p.r) * (1.0 - p.g);
+        return vec4(v, v, v, 1.0);
+    }
+    """)
+
+    /// Painted strokes: red = painted amount, green = erased amount. m' = max(m, red) * (1 - green).
+    private static func paint(_ painted: CIImage, onto m: CIImage) -> CIImage {
+        paintKernel?.apply(extent: m.extent, arguments: [m, painted]) ?? m
+    }
+
+    private static let cache = NSCache<NSString, CIImage>()
+
+    /// Rasterizes the strokes in order (each paint or erase applies on top of the previous ones).
+    private static func strokesImage(_ layer: Layer, size: CGSize) -> CIImage? {
+        let key = "\(layer.id)-\(layer.strokes.hashValue)-\(Int(size.width))x\(Int(size.height))" as NSString
+        if let hit = cache.object(forKey: key) { return hit }
+
+        let long = max(size.width, size.height)
+        let scale = min(1, 2048 / long)
+        let w = max(2, Int(size.width * scale)), h = max(2, Int(size.height * scale))
+        func gray() -> CGContext? {
+            let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                              space: CGColorSpace(name: CGColorSpace.linearGray)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)
+            c?.setFillColor(gray: 0, alpha: 1)
+            c?.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            return c
+        }
+        // `paintCtx` holds what the strokes painted; `eraseCtx` what they erased from the
+        // rest of the mask (gradients, fill). A later paint stroke clears earlier erasing.
+        guard let paintCtx = gray(), let eraseCtx = gray() else { return nil }
+        let space = CGColorSpace(name: CGColorSpace.linearGray)!
+        let longPx = CGFloat(max(w, h))
+        for st in layer.strokes {
+            let r = max(1, CGFloat(st.radius) * longPx)
+            let hard = CGFloat(min(0.98, st.hardness / 100))
+            var pts: [CGPoint] = []
+            var i = 0
+            while i + 1 < st.points.count {
+                pts.append(CGPoint(x: CGFloat(st.points[i]) * CGFloat(w), y: CGFloat(1 - st.points[i + 1]) * CGFloat(h)))
+                i += 2
+            }
+            guard let first = pts.first else { continue }
+            // Stamp along the path, a quarter of the radius apart.
+            var stamps = [first]
+            let step = max(1, r * 0.25)
+            if pts.count > 1 {
+                for j in 1..<pts.count {
+                    let p0 = pts[j - 1], p1 = pts[j]
+                    let n = max(1, Int(hypot(p1.x - p0.x, p1.y - p0.y) / step))
+                    for k in 1...n {
+                        let t = CGFloat(k) / CGFloat(n)
+                        stamps.append(CGPoint(x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t))
+                    }
+                }
+            }
+            func draw(_ c: CGContext, value v: CGFloat) {
+                guard let grad = CGGradient(colorSpace: space, colorComponents: [v, 1, v, 1, v, 0] as [CGFloat],
+                                            locations: [0, hard, 1], count: 3) else { return }
+                // The whole stroke goes into its own layer, laid down once with the flow,
+                // so overlapping stamps of one stroke don't build up.
+                c.saveGState()
+                c.setAlpha(CGFloat(st.flow / 100))
+                c.beginTransparencyLayer(auxiliaryInfo: nil)
+                for p in stamps {
+                    c.drawRadialGradient(grad, startCenter: p, startRadius: 0, endCenter: p, endRadius: r, options: [])
+                }
+                c.endTransparencyLayer()
+                c.restoreGState()
+            }
+            if st.erase {
+                draw(paintCtx, value: 0)
+                draw(eraseCtx, value: 1)
+            } else {
+                draw(paintCtx, value: 1)
+                draw(eraseCtx, value: 0)
+            }
+        }
+        guard let pcg = paintCtx.makeImage(), let ecg = eraseCtx.makeImage() else { return nil }
+        // Paint -> red, erase -> green.
+        let p = CIImage(cgImage: pcg).applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+        ])
+        let er = CIImage(cgImage: ecg).applyingFilter("CIColorMatrix", parameters: [
+            "inputRVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+            "inputBVector": CIVector(x: 0, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+        ])
+        let img = p.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: er])
+            .transformed(by: CGAffineTransform(scaleX: size.width / CGFloat(w), y: size.height / CGFloat(h)))
+            .cropped(to: CGRect(origin: .zero, size: size))
+        cache.setObject(img, forKey: key)
+        return img
+    }
+
+    /// The layer's own adjustments, applied to the whole image (the mask limits them later).
+    static func adjust(_ a: LayerAdjust, _ input: CIImage, _ ctx: RenderContext) -> CIImage {
+        var ls = EditSettings()
+        ls.exposure = a.exposure
+        ls.contrast = a.contrast
+        ls.brightness = a.brightness
+        ls.saturation = a.saturation
+        ls.highlights = a.highlights
+        ls.shadows = a.shadows
+        ls.clarity = a.clarity
+        ls.dehaze = a.dehaze
+        if a.temperature != 0 || a.tint != 0 {
+            ls.wbKelvin = ctx.asShotKelvin + a.temperature * 30
+            ls.wbTint = ctx.asShotTint + a.tint * 0.5
+        }
+        var img = Pipeline.tone(ls, input, ctx)
+        img = Pipeline.local(ls, img)
+        if a.sharpness > 0 {
+            let e = img.extent
+            img = img.clampedToExtent().applyingFilter("CIUnsharpMask", parameters: [
+                kCIInputRadiusKey: 1.5, kCIInputIntensityKey: a.sharpness / 100 * 1.5,
+            ]).cropped(to: e)
+        }
+        return img
+    }
+}

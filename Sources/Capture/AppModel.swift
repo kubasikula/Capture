@@ -14,6 +14,12 @@ enum PickMode: Equatable {
     case normalizeTarget
     case normalizeSource
     case spot
+    case maskBrush
+    case maskErase
+    case maskLinear
+    case maskRadial
+
+    var isMaskTool: Bool { self == .maskBrush || self == .maskErase || self == .maskLinear || self == .maskRadial }
 }
 
 /// What a plain click-drag on the photo does.
@@ -87,7 +93,7 @@ final class AppModel: ObservableObject {
     @Published var cropAspect: CropAspect = .original {
         didSet { applyCropAspect() }
     }
-    @Published var pickMode: PickMode = .none
+    @Published var pickMode: PickMode = .none { didSet { if pickMode.isMaskTool != oldValue.isMaskTool { scheduleRender() } } }
     @Published var tool: CursorTool = .hand
     @Published var selectedColorRange: ColorRange = .red
     @Published var selectedAdvancedID: UUID? { didSet { if viewColorRange { scheduleRender() } } }
@@ -193,6 +199,13 @@ final class AppModel: ObservableObject {
     private var focusPoint: CGPoint?
     /// Spot removal brush size, as a fraction of the photo's long side.
     @Published var spotRadius: Double = 0.012
+    // Layers
+    /// The layer being edited; nil = Background (the normal adjustments).
+    @Published var selectedLayerID: UUID? { didSet { if selectedLayerID != oldValue { scheduleRender() } } }
+    @Published var showMask = false { didSet { scheduleRender() } }
+    @Published var brushRadius: Double = 0.04
+    @Published var brushHardness: Double = 50
+    @Published var brushFlow: Double = 100
     @Published var selectedSpotID: UUID?
     /// How the current photo was opened, for the Settings panel.
     @Published var lastOpenInfo = ""
@@ -307,6 +320,21 @@ final class AppModel: ObservableObject {
             tool = .hand
         case "f":
             setFullScreenView(!fullScreenView)
+        case "b":
+            guard selected != nil else { return false }
+            chooseMaskTool(.maskBrush)
+        case "e":
+            guard selected != nil else { return false }
+            chooseMaskTool(.maskErase)
+        case "l":
+            guard selected != nil else { return false }
+            chooseMaskTool(.maskLinear)
+        case "t":
+            guard selected != nil else { return false }
+            chooseMaskTool(.maskRadial)
+        case "m":
+            guard selected != nil else { return false }
+            showMask.toggle()
         case "c":
             guard selected != nil else { return false }
             pickMode = .none
@@ -504,6 +532,7 @@ final class AppModel: ObservableObject {
         openTiming = "via background preparation"
         focusImage = nil
         focusPoint = nil
+        selectedLayerID = nil
         caStatus = ""
 
         if let cached = cache[url] {
@@ -810,6 +839,7 @@ final class AppModel: ObservableObject {
         let needsBefore = compareMode != .after && !cropMode
         let warn = exposureWarning
         let rangeView = viewedRange
+        let maskLayer = (showMask || pickMode.isMaskTool) ? selectedLayer : nil
         if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
@@ -818,6 +848,7 @@ final class AppModel: ObservableObject {
             let clean = renderer.renderForDisplay(edited)
             var after = warn ? renderer.renderForDisplay(Pipeline.exposureWarning(edited)) : clean
             if let r = rangeView { after = renderer.renderForDisplay(ColorCube.rangeView(r, edited)) }
+            if let layer = maskLayer { after = renderer.renderForDisplay(Layers.overlay(edited, layer, s)) }
             var before: CGImage?
             if needsBefore {
                 before = renderer.renderForDisplay(Pipeline.apply(s.geometryOnly, to: proxy, context: ctx))
@@ -951,6 +982,77 @@ final class AppModel: ObservableObject {
         let spot = Spot(x: Double(u.x), y: Double(u.y), sourceX: Double(src.x), sourceY: Double(src.y), radius: r)
         settings.spots.append(spot)
         selectedSpotID = spot.id
+    }
+
+    // MARK: - Layers
+
+    var selectedLayer: Layer? { settings.layers.first { $0.id == selectedLayerID } }
+
+    func addLayer(filled: Bool = false) {
+        var layer = Layer(name: "Layer \(settings.layers.count + 1)")
+        layer.filled = filled
+        settings.layers.append(layer)
+        selectedLayerID = layer.id
+    }
+
+    func deleteSelectedLayer() {
+        guard let id = selectedLayerID else { return }
+        settings.layers.removeAll { $0.id == id }
+        selectedLayerID = nil
+        if pickMode.isMaskTool { pickMode = .none }
+    }
+
+    /// Changes the selected layer (creating one first when Background is selected).
+    func editLayer(_ change: (inout Layer) -> Void) {
+        if selectedLayerID == nil || selectedLayer == nil { addLayer() }
+        guard let i = settings.layers.firstIndex(where: { $0.id == selectedLayerID }) else { return }
+        var l = settings.layers[i]
+        change(&l)
+        settings.layers[i] = l
+    }
+
+    /// Picks a mask tool (B, E, L, T). On Background a new layer is made to draw on.
+    func chooseMaskTool(_ mode: PickMode) {
+        if pickMode == mode { pickMode = .none; return }
+        if selectedLayer == nil { addLayer() }
+        pickMode = mode
+        tool = .hand
+    }
+
+    func beginStroke(at p: CGPoint) {
+        let erase = pickMode == .maskErase
+        editLayer { l in
+            l.strokes.append(MaskStroke(points: [Double(p.x), Double(p.y)], radius: brushRadius,
+                                        hardness: brushHardness, flow: brushFlow, erase: erase))
+        }
+    }
+
+    func continueStroke(to p: CGPoint) {
+        editLayer { l in
+            guard var st = l.strokes.popLast() else { return }
+            let n = st.points.count
+            if n >= 2 {
+                let dx = Double(p.x) - st.points[n - 2], dy = Double(p.y) - st.points[n - 1]
+                if (dx * dx + dy * dy).squareRoot() < st.radius * 0.15 { l.strokes.append(st); return }
+            }
+            st.points += [Double(p.x), Double(p.y)]
+            l.strokes.append(st)
+        }
+    }
+
+    func setGradient(from a: CGPoint, to b: CGPoint, id: UUID?) -> UUID {
+        let kind: MaskGradientKind = pickMode == .maskRadial ? .radial : .linear
+        var newID = id ?? UUID()
+        editLayer { l in
+            if let id = id, let i = l.gradients.firstIndex(where: { $0.id == id }) {
+                l.gradients[i].x1 = Double(b.x); l.gradients[i].y1 = Double(b.y)
+            } else {
+                let g = MaskGradient(id: newID, kind: kind, x0: Double(a.x), y0: Double(a.y), x1: Double(b.x), y1: Double(b.y))
+                newID = g.id
+                l.gradients.append(g)
+            }
+        }
+        return newID
     }
 
     func deleteSpot(_ id: UUID?) {
@@ -1093,7 +1195,7 @@ final class AppModel: ObservableObject {
         renderQueue.async { [weak self] in
             let renderer = Renderer.shared
             switch mode {
-            case .none, .spot:
+            case .none, .spot, .maskBrush, .maskErase, .maskLinear, .maskRadial:
                 return
             case .whiteBalance:
                 // Sample before white balance, then solve for the neutral setting.

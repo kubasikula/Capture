@@ -373,6 +373,7 @@ struct PickerOverlay: View {
         case .normalizeTarget: return "Click the reference color (on the photo to match)"
         case .normalizeSource: return "Click the area to normalize"
         case .spot: return "Click a spot to remove it · drag circles to adjust · ⌥-click deletes · Esc to stop"
+        case .maskBrush, .maskErase, .maskLinear, .maskRadial: return ""
         case .none: return ""
         }
     }

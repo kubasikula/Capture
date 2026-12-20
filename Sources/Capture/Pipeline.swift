@@ -23,6 +23,7 @@ enum Pipeline {
         var img = geometry(s, input, lens: ctx.lens)
         img = tone(s, img, ctx)
         img = local(s, img)
+        img = Layers.apply(s, img, ctx)
         img = Detail.apply(s, img, pxScale: CGFloat(pxScale))
         return img
     }
