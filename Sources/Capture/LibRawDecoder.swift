@@ -17,6 +17,7 @@ enum LibRawDecoder {
     /// Asked by LibRaw during decoding; returning true stops the decode.
     final class CancelCheck {
         let shouldCancel: () -> Bool
+        var progress: ((Double) -> Void)?
         init(_ f: @escaping () -> Bool) { shouldCancel = f }
     }
 
@@ -27,6 +28,18 @@ enum LibRawDecoder {
     static func cancelFullDecodes() { genLock.lock(); fullGeneration += 1; genLock.unlock() }
     static var currentFullGeneration: Int { genLock.lock(); defer { genLock.unlock() }; return fullGeneration }
     private static let cancellableKey = "capture.cancellableFull"
+    private static let progressKey = "capture.decodeProgress"
+
+    /// Box for a progress callback kept in the thread dictionary.
+    final class ProgressSink { let report: (Double) -> Void; init(_ r: @escaping (Double) -> Void) { report = r } }
+
+    /// Runs `body`; a LibRaw decode inside it reports how far it is (0...1).
+    static func reportingProgress<T>(_ report: @escaping (Double) -> Void, _ body: () throws -> T) rethrows -> T {
+        let d = Thread.current.threadDictionary
+        d[progressKey] = ProgressSink(report)
+        defer { d.removeObject(forKey: progressKey) }
+        return try body()
+    }
 
     /// Runs `body`; a LibRaw full decode inside it stops if the user switches photos.
     static func cancellableFull<T>(_ body: () throws -> T) rethrows -> T {
@@ -57,11 +70,22 @@ enum LibRawDecoder {
 
         guard let raw = libraw_init(0) else { throw DecodeError.failed("LibRaw could not start.") }
         defer { libraw_close(raw) }
-        let box = check.map { CancelCheck($0) }
+        let sink = Thread.current.threadDictionary[progressKey] as? ProgressSink
+        var box = check.map { CancelCheck($0) }
+        if box == nil, sink != nil { box = CancelCheck { false } }
+        box?.progress = sink?.report
         if let box = box {
-            libraw_set_progress_handler(raw, { data, _, _, _ in
+            libraw_set_progress_handler(raw, { data, stage, iteration, expected in
                 guard let data = data else { return 0 }
-                return Unmanaged<CancelCheck>.fromOpaque(data).takeUnretainedValue().shouldCancel() ? 1 : 0
+                let b = Unmanaged<CancelCheck>.fromOpaque(data).takeUnretainedValue()
+                if let p = b.progress {
+                    // Stages are bit flags in the order LibRaw runs them (about 20 of them).
+                    let s = Double(stage.rawValue)
+                    let index = s > 0 ? log2(s) + 1 : 0
+                    let within = expected > 0 ? Double(iteration) / Double(expected) : 0
+                    p(min(1, (index + within) / 21))
+                }
+                return b.shouldCancel() ? 1 : 0
             }, Unmanaged.passUnretained(box).toOpaque())
         }
         defer { withExtendedLifetime(box) {} }

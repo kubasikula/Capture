@@ -163,9 +163,18 @@ struct ViewerView: View {
             if let status = model.exportStatus {
                 VStack {
                     Spacer()
-                    Text(status)
-                        .padding(.horizontal, 14).padding(.vertical, 8)
-                        .background(.ultraThinMaterial, in: Capsule())
+                    VStack(spacing: 6) {
+                        Text(status)
+                        if let p = model.exportProgress {
+                            ProgressView(value: min(1, max(0, p)))
+                                .progressViewStyle(.linear)
+                                .frame(width: 240)
+                            Text("\(Int((min(1, max(0, p)) * 100).rounded())) %")
+                                .font(.caption).monospacedDigit().foregroundColor(.secondary)
+                        }
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 10)
+                    .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
                         .padding(.bottom, 60)
                 }
             }

@@ -152,6 +152,21 @@ struct MoireSection: View {
 
 struct PortraitSection: View {
     @EnvironmentObject var model: AppModel
+    /// Which eye the Eyes sliders change: 0 both, 1 left, 2 right (as seen in the photo).
+    @State private var eye = 0
+
+    private func eyeBinding(_ left: WritableKeyPath<PortraitSettings, Double>,
+                            _ right: WritableKeyPath<PortraitSettings, Double>) -> Binding<Double> {
+        Binding(
+            get: {
+                let p = model.settings.portrait
+                return eye == 2 ? p[keyPath: right] : eye == 1 ? p[keyPath: left] : max(p[keyPath: left], p[keyPath: right])
+            },
+            set: { v in
+                if eye != 2 { model.settings.portrait[keyPath: left] = v }
+                if eye != 1 { model.settings.portrait[keyPath: right] = v }
+            })
+    }
 
     var body: some View {
         PanelSection(title: "Portrait", onReset: {
@@ -168,9 +183,23 @@ struct PortraitSection: View {
             AdjustSlider(title: "Dark Circles", key: \.portrait.darkCircles, range: 0...100, format: "%.0f")
             AdjustSlider(title: "Even Skin", key: \.portrait.evenSkin, range: 0...100, format: "%.0f")
             AdjustSlider(title: "Contour", key: \.portrait.contour, range: 0...100, format: "%.0f")
-            Text("Eyes").font(.caption).foregroundColor(.secondary).padding(.top, 2)
-            AdjustSlider(title: "Iris", key: \.portrait.iris, range: 0...100, format: "%.0f")
-            AdjustSlider(title: "Whites", key: \.portrait.eyeWhites, range: 0...100, format: "%.0f")
+            Text("Hair").font(.caption).foregroundColor(.secondary).padding(.top, 2)
+            AdjustSlider(title: "Clean Up", key: \.portrait.hair, range: 0...100, format: "%.0f")
+            HStack {
+                Text("Eyes").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Picker("", selection: $eye) {
+                    Text("Both").tag(0); Text("Left").tag(1); Text("Right").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+            }
+            .padding(.top, 2)
+            ValueSlider(title: "Iris", value: eyeBinding(\.irisLeft, \.irisRight), range: 0...100,
+                        format: "%.0f", resetValue: 0, onReset: nil, track: nil)
+            ValueSlider(title: "Whites", value: eyeBinding(\.whitesLeft, \.whitesRight), range: 0...100,
+                        format: "%.0f", resetValue: 0, onReset: nil, track: nil)
             Text("Teeth").font(.caption).foregroundColor(.secondary).padding(.top, 2)
             AdjustSlider(title: "Whiten", key: \.portrait.teeth, range: 0...100, format: "%.0f")
         }

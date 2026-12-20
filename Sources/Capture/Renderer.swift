@@ -235,7 +235,9 @@ final class Renderer {
     // MARK: - Export
 
     func export(full: CIImage, settings: EditSettings, context ctx: RenderContext,
-                source: URL, to url: URL, options: ExportOptions) throws {
+                source: URL, to url: URL, options: ExportOptions,
+                stage: ((ExportStage) -> Void)? = nil) throws {
+        stage?(.rendering)
         var img = Pipeline.apply(settings, to: full, context: ctx)
         if options.limitSize {
             let e = img.extent
@@ -255,6 +257,7 @@ final class Renderer {
             throw LoadError.unreadable("Rendering the image failed.")
         }
 
+        stage?(.writing)
         let type: UTType = options.format == .jpeg ? .jpeg : .tiff
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, type.identifier as CFString, 1, nil) else {
             throw LoadError.unreadable("Cannot write to \(url.lastPathComponent).")
@@ -291,3 +294,5 @@ final class Renderer {
         }
     }
 }
+
+enum ExportStage { case decoding, rendering, writing }

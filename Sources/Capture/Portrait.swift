@@ -32,20 +32,26 @@ struct PortraitSettings: Codable, Equatable {
     var darkCircles: Double = 0     // 0...100
     var evenSkin: Double = 0        // 0...100
     var contour: Double = 0         // 0...100
-    // Eyes and teeth
-    var iris: Double = 0            // 0...100
-    var eyeWhites: Double = 0       // 0...100
+    // Hair: loose strands around the face and inside the hairline
+    var hair: Double = 0            // 0...100
+    // Eyes (left / right as seen in the photo) and teeth
+    var irisLeft: Double = 0        // 0...100
+    var irisRight: Double = 0
+    var whitesLeft: Double = 0
+    var whitesRight: Double = 0
     var teeth: Double = 0           // 0...100
 
     init() {}
 
     var hasAdjustments: Bool {
-        blemishes > 0 || darkCircles > 0 || evenSkin > 0 || contour > 0 || iris > 0 || eyeWhites > 0 || teeth > 0
+        blemishes > 0 || darkCircles > 0 || evenSkin > 0 || contour > 0 || hair > 0
+            || irisLeft > 0 || irisRight > 0 || whitesLeft > 0 || whitesRight > 0 || teeth > 0
     }
     var isActive: Bool { hasAdjustments && (faces?.isEmpty == false) }
 
     enum CodingKeys: String, CodingKey {
-        case faces, blemishes, darkCircles, evenSkin, contour, iris, eyeWhites, teeth
+        case faces, blemishes, darkCircles, evenSkin, contour, hair, irisLeft, irisRight, whitesLeft, whitesRight, teeth
+        case iris, eyeWhites  // version 0.1.43: both eyes together
     }
 
     init(from decoder: Decoder) throws {
@@ -55,9 +61,24 @@ struct PortraitSettings: Codable, Equatable {
         darkCircles = (try? c.decode(Double.self, forKey: .darkCircles)) ?? 0
         evenSkin = (try? c.decode(Double.self, forKey: .evenSkin)) ?? 0
         contour = (try? c.decode(Double.self, forKey: .contour)) ?? 0
-        iris = (try? c.decode(Double.self, forKey: .iris)) ?? 0
-        eyeWhites = (try? c.decode(Double.self, forKey: .eyeWhites)) ?? 0
+        hair = (try? c.decode(Double.self, forKey: .hair)) ?? 0
+        let iris = (try? c.decode(Double.self, forKey: .iris)) ?? 0
+        let whites = (try? c.decode(Double.self, forKey: .eyeWhites)) ?? 0
+        irisLeft = (try? c.decode(Double.self, forKey: .irisLeft)) ?? iris
+        irisRight = (try? c.decode(Double.self, forKey: .irisRight)) ?? iris
+        whitesLeft = (try? c.decode(Double.self, forKey: .whitesLeft)) ?? whites
+        whitesRight = (try? c.decode(Double.self, forKey: .whitesRight)) ?? whites
         teeth = (try? c.decode(Double.self, forKey: .teeth)) ?? 0
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var c = encoder.container(keyedBy: CodingKeys.self)
+        try c.encodeIfPresent(faces, forKey: .faces)
+        try c.encode(blemishes, forKey: .blemishes); try c.encode(darkCircles, forKey: .darkCircles)
+        try c.encode(evenSkin, forKey: .evenSkin); try c.encode(contour, forKey: .contour); try c.encode(hair, forKey: .hair)
+        try c.encode(irisLeft, forKey: .irisLeft); try c.encode(irisRight, forKey: .irisRight)
+        try c.encode(whitesLeft, forKey: .whitesLeft); try c.encode(whitesRight, forKey: .whitesRight)
+        try c.encode(teeth, forKey: .teeth)
     }
 }
 
@@ -96,8 +117,9 @@ enum Portrait {
     // MARK: - Masks
 
     /// Two RGB mask images, 0...1, in the uncropped frame of size `mw` × `mh`:
-    /// a = (skin, under the eyes, teeth), b = (iris, eye whites, 0).
-    private struct Masks { let a: CIImage; let b: CIImage }
+    /// a = (skin, under the eyes, teeth), b = (left iris, left eye white, hair area),
+    /// c = (right iris, right eye white, 0). Left / right = as seen in the photo.
+    private struct Masks { let a: CIImage; let b: CIImage; let c: CIImage }
     private static var maskCache: (key: String, masks: Masks)?
     private static let lock = NSLock()
 
@@ -174,27 +196,57 @@ enum Portrait {
         let teeth = layer { c in
             for f in faces { if let p = poly(f.innerLips) { c.addPath(p); c.fillPath() } }
         }
+        // Eyes sorted by their place in the photo: side 0 = left, side 1 = right.
+        func eyes(_ f: PortraitFace, side: Int) -> [(eye: [Double], pupil: [Double])] {
+            let pairs = [(f.leftEye, f.leftPupil), (f.rightEye, f.rightPupil)]
+            let sorted = pairs.sorted { (center($0.0)?.x ?? 0) < (center($1.0)?.x ?? 0) }
+            return [sorted[side]].map { (eye: $0.0, pupil: $0.1) }
+        }
         // Iris: a circle around the pupil, inside the eye.
-        let iris = layer { c in
-            for f in faces {
-                for (eye, pupil) in [(f.leftEye, f.leftPupil), (f.rightEye, f.rightPupil)] {
-                    guard let e = poly(eye), let p = center(pupil.isEmpty ? eye : pupil) else { continue }
-                    let r = eyeWidth(eye) * 0.23
-                    c.saveGState(); c.addPath(e); c.clip()
-                    c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
-                    c.restoreGState()
+        func iris(side: Int) -> [UInt8] {
+            layer { c in
+                for f in faces {
+                    for (eye, pupil) in eyes(f, side: side) {
+                        guard let e = poly(eye), let p = center(pupil.isEmpty ? eye : pupil) else { continue }
+                        let r = eyeWidth(eye) * 0.23
+                        c.saveGState(); c.addPath(e); c.clip()
+                        c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
+                        c.restoreGState()
+                    }
                 }
             }
         }
         // Eye whites: the eye without the iris.
-        let whites = layer { c in
+        func whites(side: Int) -> [UInt8] {
+            layer { c in
+                for f in faces {
+                    for (eye, pupil) in eyes(f, side: side) {
+                        guard let e = poly(eye), let p = center(pupil.isEmpty ? eye : pupil) else { continue }
+                        c.setFillColor(gray: 1, alpha: 1); c.addPath(e); c.fillPath()
+                        let r = eyeWidth(eye) * 0.25
+                        c.setFillColor(gray: 0, alpha: 1)
+                        c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
+                    }
+                }
+            }
+        }
+        // Hair area: the head and around it (loose strands), without eyes, brows and lips.
+        let hairArea = layer { c in
             for f in faces {
-                for (eye, pupil) in [(f.leftEye, f.leftPupil), (f.rightEye, f.rightPupil)] {
-                    guard let e = poly(eye), let p = center(pupil.isEmpty ? eye : pupil) else { continue }
-                    c.setFillColor(gray: 1, alpha: 1); c.addPath(e); c.fillPath()
-                    let r = eyeWidth(eye) * 0.25
-                    c.setFillColor(gray: 0, alpha: 1)
-                    c.fillEllipse(in: CGRect(x: p.x - r, y: p.y - r, width: 2 * r, height: 2 * r))
+                let bx = CGFloat(f.box[0]) * W, by = CGFloat(f.box[1]) * H
+                let bw = CGFloat(f.box[2]) * W, bh = CGFloat(f.box[3]) * H
+                c.setFillColor(gray: 1, alpha: 1)
+                c.fillEllipse(in: CGRect(x: bx - bw * 0.75, y: by - bh * 0.1, width: bw * 2.5, height: bh * 2.3))
+                c.setFillColor(gray: 0, alpha: 1); c.setStrokeColor(gray: 0, alpha: 1)
+                for part in [f.leftEye, f.rightEye, f.outerLips] {
+                    if let p = poly(part) {
+                        c.addPath(p); c.fillPath()
+                        c.setLineWidth(bw * 0.06); c.addPath(p); c.strokePath()
+                    }
+                }
+                for brow in [f.leftBrow, f.rightBrow] {
+                    let ps = PortraitFace.points(brow).map(pt)
+                    if ps.count >= 2 { c.setLineWidth(bw * 0.09); c.addLines(between: ps); c.strokePath() }
                 }
             }
         }
@@ -219,7 +271,11 @@ enum Portrait {
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.035]).cropped(to: rect),
               let aTeeth = image(zero, zero, teeth)?.clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.006]).cropped(to: rect),
-              let b = image(iris, whites, zero)?.clampedToExtent()
+              let b = image(iris(side: 0), whites(side: 0), zero)?.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.005]).cropped(to: rect),
+              let bHair = image(zero, zero, hairArea)?.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.05]).cropped(to: rect),
+              let c = image(iris(side: 1), whites(side: 1), zero)?.clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.005]).cropped(to: rect)
         else { return nil }
         let a = aTeeth.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: aSoft]).cropped(to: rect)
@@ -229,7 +285,8 @@ enum Portrait {
             guard let cg = ctx.createCGImage(img, from: rect, format: .RGBA8, colorSpace: nil) else { return img }
             return CIImage(cgImage: cg, options: [.colorSpace: NSNull()])
         }
-        let m = Masks(a: baked(a), b: baked(b))
+        let bAll = bHair.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: b]).cropped(to: rect)
+        let m = Masks(a: baked(a), b: baked(bAll), c: baked(c))
         lock.lock(); maskCache = (key, m); lock.unlock()
         return m
     }
@@ -239,8 +296,16 @@ enum Portrait {
     private static let kernel = CIColorKernel(source: """
     float capLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
     kernel vec4 capPortrait(__sample s, __sample b1, __sample b2, __sample b3, __sample b4,
-                            __sample ma, __sample mb, vec4 skinP, vec4 eyeP) {
+                            __sample bh, __sample tex, __sample ma, __sample mb, __sample mc,
+                            vec4 skinP, vec4 eyeP, vec4 eyeQ) {
         vec3 c = s.rgb;
+
+        // Hair: loose thin strands stand out from a calm surrounding (skin, background).
+        // Where the fine detail is much stronger than the detail around it, it is smoothed away.
+        float detail = abs(capLum(c - bh.rgb));
+        float calm = max(tex.r, 1e-4);
+        float strand = smoothstep(2.0, 4.0, detail / calm) * smoothstep(0.004, 0.012, detail);
+        c = mix(c, bh.rgb, mb.b * eyeP.w * strand);
         // How skin-like the color is (YCbCr box on gamma values, soft edges).
         vec3 g = pow(max(b1.rgb, vec3(0.0)), vec3(1.0 / 2.2));
         float cb = 0.5 - 0.168736 * g.r - 0.331264 * g.g + 0.5 * g.b;
@@ -250,12 +315,13 @@ enum Portrait {
         float skin = ma.r * skinLike;
 
         // Blemishes: small spots darker or redder than the skin around them.
-        vec3 d = b1.rgb - b3.rgb;
-        float base = max(capLum(b3.rgb), 1e-4);
+        // Spot-sized differences only (b2 is a little larger than a spot), so shading stays.
+        vec3 d = b1.rgb - b2.rgb;
+        float base = max(capLum(b2.rgb), 1e-4);
         float dark = smoothstep(0.05, 0.16, -capLum(d) / base);
         float red = smoothstep(0.03, 0.09, ((d.r - d.g) - max(0.0, capLum(d))) / base);
         float spot = max(dark, red) * skin * skinP.x;
-        c = mix(c, b3.rgb + (c - b1.rgb), spot);
+        c = mix(c, b2.rgb + (c - b1.rgb), spot);
 
         // Even skin: smooths blotches of tone and color, keeps the fine texture.
         vec3 e = b1.rgb - b2.rgb;
@@ -276,12 +342,15 @@ enum Portrait {
         c *= 1.0 + ma.r * skinP.w * 0.5 * clamp(shape, -0.5, 0.5);
 
         // Eyes: iris brighter and a little more colorful, whites brighter and neutral.
+        // eyeP.x / eyeQ.x = left / right iris, eyeP.y / eyeQ.y = left / right white.
+        float irisAmt = mb.r * eyeP.x + mc.r * eyeQ.x;
+        float whiteAmt = mb.g * eyeP.y + mc.g * eyeQ.y;
         float l = capLum(c);
-        vec3 irisC = mix(vec3(l), c, 1.0 + 0.3 * eyeP.x) * (1.0 + 0.9 * eyeP.x);
-        c = mix(c, irisC, mb.r);
+        vec3 irisC = mix(vec3(l), c, 1.0 + 0.3 * irisAmt) * (1.0 + 0.9 * irisAmt);
+        c = mix(c, irisC, min(1.0, mb.r + mc.r));
         l = capLum(c);
-        vec3 whiteC = mix(c, vec3(l), 0.7 * eyeP.y) * (1.0 + 0.5 * eyeP.y);
-        c = mix(c, whiteC, mb.g);
+        vec3 whiteC = mix(c, vec3(l), 0.7 * whiteAmt) * (1.0 + 0.5 * whiteAmt);
+        c = mix(c, whiteC, min(1.0, mb.g + mc.g));
 
         // Teeth: less yellow, a little brighter. Dark mouth inside is left alone.
         l = capLum(c);
@@ -290,6 +359,13 @@ enum Portrait {
         c = mix(c, teethC, ma.b * bright);
 
         return vec4(max(c, vec3(0.0)), s.a);
+    }
+    """)
+
+    private static let absKernel = CIColorKernel(source: """
+    kernel vec4 capAbsDetail(__sample s, __sample b) {
+        float d = abs(dot(s.rgb - b.rgb, vec3(0.2126, 0.7152, 0.0722)));
+        return vec4(d, d, d, 1.0);
     }
     """)
 
@@ -315,8 +391,16 @@ enum Portrait {
         let b2 = blur(fw * 0.025)   // blotches
         let b3 = blur(fw * 0.06)    // skin around a spot
         let b4 = blur(fw * 0.16)    // large shapes, area around the eyes
+        // Hair: fine detail (thin strands) and how much fine detail there is around it.
+        let bh = blur(fw * 0.012)
+        var tex = bh
+        if p.hair > 0, let ak = absKernel, let d = ak.apply(extent: e, arguments: [input, bh]) {
+            tex = d.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: fw * 0.06]).cropped(to: e)
+        }
         let skinP = CIVector(x: p.blemishes / 100, y: p.darkCircles / 100, z: p.evenSkin / 100 * 0.9, w: p.contour / 100)
-        let eyeP = CIVector(x: p.iris / 100, y: p.eyeWhites / 100, z: p.teeth / 100, w: 0)
-        return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, place(m.a), place(m.b), skinP, eyeP]) ?? input
+        let eyeP = CIVector(x: p.irisLeft / 100, y: p.whitesLeft / 100, z: p.teeth / 100, w: p.hair / 100)
+        let eyeQ = CIVector(x: p.irisRight / 100, y: p.whitesRight / 100, z: 0, w: 0)
+        return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
+                                              skinP, eyeP, eyeQ]) ?? input
     }
 }

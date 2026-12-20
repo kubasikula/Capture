@@ -183,6 +183,7 @@ enum Bench {
             print(String(format: "%8.0f ms  new encoder, round trip: %@", Date().timeIntervalSince(t3) * 1000,
                          enc.flatMap { ProxyCache.lzfseDecode($0, size: sample.count) } == sample ? "identical" : "MISMATCH"))
         }
+        exportProgress(url)
         masks(url)
         portrait(url)
         contention(url)
@@ -235,6 +236,20 @@ enum Bench {
         }
     }
 
+    /// LibRaw's progress reports during a full decode (they drive the export bar).
+    private static func exportProgress(_ url: URL) {
+        print("---- export progress ----")
+        var marks: [(Double, Double)] = []
+        let t = Date()
+        let lock = NSLock()
+        _ = try? LibRawDecoder.reportingProgress({ f in
+            lock.lock(); marks.append((Date().timeIntervalSince(t), f)); lock.unlock()
+        }) { try LibRawDecoder.decode(url: url, preview: false) }
+        print(String(format: "%8.0f ms  full decode, %d progress reports", Date().timeIntervalSince(t) * 1000, marks.count))
+        var last = -1.0
+        for (s, f) in marks where f - last >= 0.04 { print(String(format: "    %5.2f s  %3.0f %%", s, f * 100)); last = f }
+    }
+
     /// Portrait retouching: faces found, time per render, and how much changes inside and outside the faces.
     private static func portrait(_ url: URL) {
         print("---- portrait ----")
@@ -270,8 +285,9 @@ enum Bench {
         let fy1 = h - Int(face.box[1] * Double(h)), fy0 = h - Int((face.box[1] + face.box[3] * 1.2) * Double(h))
         for (label, change) in [("blemishes", { (p: inout PortraitSettings) in p.blemishes = 100 }),
                                 ("dark circles", { $0.darkCircles = 100 }), ("even skin", { $0.evenSkin = 100 }),
-                                ("contour", { $0.contour = 100 }), ("iris", { $0.iris = 100 }),
-                                ("eye whites", { $0.eyeWhites = 100 }), ("teeth", { $0.teeth = 100 })] {
+                                ("contour", { $0.contour = 100 }), ("hair", { $0.hair = 100 }),
+                                ("left iris", { $0.irisLeft = 100 }), ("right iris", { $0.irisRight = 100 }),
+                                ("eye whites", { $0.whitesLeft = 100; $0.whitesRight = 100 }), ("teeth", { $0.teeth = 100 })] {
             var s = base
             change(&s.portrait)
             t = Date()
@@ -290,7 +306,7 @@ enum Bench {
         // All at 50, for the look of it.
         var all = base
         all.portrait.blemishes = 50; all.portrait.darkCircles = 50; all.portrait.evenSkin = 50
-        all.portrait.iris = 50; all.portrait.eyeWhites = 50; all.portrait.teeth = 50
+        all.portrait.irisLeft = 50; all.portrait.whitesRight = 50; all.portrait.hair = 50; all.portrait.teeth = 50
         t = Date()
         _ = pixels(all)
         print(String(format: "%8.0f ms  everything at 50", Date().timeIntervalSince(t) * 1000))

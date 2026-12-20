@@ -123,6 +123,9 @@ final class AppModel: ObservableObject {
     private let detailQueue = DispatchQueue(label: "capture.detail", qos: .utility)
     @Published var showExport = false
     @Published var exportStatus: String?
+    /// 0...1 while a photo is exported, nil otherwise.
+    @Published var exportProgress: Double?
+    private var lastExportRenderSeconds: Double = 4
     @Published var rawEngine: RawEngine = RawEngine(rawValue: UserDefaults.standard.string(forKey: "rawEngine") ?? "") ?? .apple {
         didSet {
             UserDefaults.standard.set(rawEngine.rawValue, forKey: "rawEngine")
@@ -1549,22 +1552,75 @@ final class AppModel: ObservableObject {
 
         let s = settings
         exportStatus = "Exporting \(target.lastPathComponent)…"
+        exportProgress = 0
+        // The bar: decoding 0-70 %, rendering 70-97 %, writing the file to 100 %. LibRaw reports
+        // its steps; within a step without reports the bar creeps on, based on the last export.
+        let progress = ExportProgress()
+        progress.renderGuess = lastExportRenderSeconds
+        let timer = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in
+            guard let self = self, self.exportProgress != nil else { return }
+            self.exportProgress = max(self.exportProgress ?? 0, progress.value)
+        }
         exportQueue.async { [weak self] in
             var message: String
             do {
-                let full = try loaded.makeFull()
+                progress.begin(.decoding)
+                let full = try LibRawDecoder.reportingProgress({ progress.decoded($0) }) { try loaded.makeFull() }
                 try Renderer.shared.export(full: full, settings: s, context: loaded.context,
-                                           source: source, to: target, options: options)
+                                           source: source, to: target, options: options,
+                                           stage: { progress.begin($0) })
                 message = "Exported \(target.lastPathComponent)"
             } catch {
                 message = "Export failed: \(error.localizedDescription)"
             }
+            let renderSeconds = progress.renderSeconds
             DispatchQueue.main.async {
+                timer.invalidate()
+                if let r = renderSeconds { self?.lastExportRenderSeconds = r }
+                self?.exportProgress = message.hasPrefix("Exported") ? 1 : nil
                 self?.exportStatus = message
                 DispatchQueue.main.asyncAfter(deadline: .now() + 5) {
-                    if self?.exportStatus == message { self?.exportStatus = nil }
+                    if self?.exportStatus == message { self?.exportStatus = nil; self?.exportProgress = nil }
                 }
             }
+        }
+    }
+}
+
+/// How far an export is, read by a timer on the main thread.
+final class ExportProgress {
+    private let lock = NSLock()
+    private var stage: ExportStage = .decoding
+    private var stageStart = Date()
+    private var reported = 0.0
+    private var renderStart: Date?
+    private var renderEnd: Date?
+    var renderGuess: Double = 4
+
+    func begin(_ s: ExportStage) {
+        lock.lock(); defer { lock.unlock() }
+        if s == .rendering { renderStart = Date() }
+        if s == .writing { renderEnd = Date() }
+        stage = s; stageStart = Date()
+    }
+
+    /// LibRaw's own progress, 0...1 of the decode.
+    func decoded(_ f: Double) { lock.lock(); reported = max(reported, f * 0.7); lock.unlock() }
+
+    var renderSeconds: Double? {
+        lock.lock(); defer { lock.unlock() }
+        guard let a = renderStart, let b = renderEnd else { return nil }
+        return b.timeIntervalSince(a)
+    }
+
+    var value: Double {
+        lock.lock(); defer { lock.unlock() }
+        let t = Date().timeIntervalSince(stageStart)
+        func creep(_ from: Double, _ to: Double, _ tau: Double) -> Double { from + (to - from) * (1 - exp(-t / max(0.5, tau))) }
+        switch stage {
+        case .decoding: return max(reported, creep(0, 0.68, 6))
+        case .rendering: return creep(0.7, 0.96, renderGuess / 2)
+        case .writing: return creep(0.97, 0.995, 0.5)
         }
     }
 }
