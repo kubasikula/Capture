@@ -157,7 +157,7 @@ struct MaskOverlay: View {
     /// it is handed to the photo a few times a second (and fully on release).
     @State private var live: [CGPoint] = []
     @State private var pending: [CGPoint] = []
-    @State private var lastCommit = Date.distantPast
+    @State private var liveGradient: (CGPoint, CGPoint)?
 
     private var crop: NormalizedRect { model.cropMode ? .full : model.settings.crop }
 
@@ -185,6 +185,9 @@ struct MaskOverlay: View {
             Color.clear.contentShape(Rectangle())
             if let layer = model.selectedLayer {
                 ForEach(layer.gradients) { g in guide(g) }
+            }
+            if let g = liveGradient {
+                liveGuide(g.0, g.1)
             }
             if isBrush, live.count > 0 {
                 let r = viewRadius(model.brushRadius)
@@ -218,34 +221,30 @@ struct MaskOverlay: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
-                    let p = uncropped(v.location)
+                    // While dragging only the stroke or the gradient outline is drawn, which is
+                    // instant; the photo is recalculated once, when the mouse is released.
                     if !dragging { model.maskDrawing = true }
                     if isBrush {
-                        if !dragging {
-                            model.beginStroke(at: p)
-                            live = [v.location]
-                            pending = []
-                            lastCommit = Date()
-                        } else {
+                        if !dragging { live = [v.location]; pending = [uncropped(v.location)] }
+                        else if let last = live.last, hypot(v.location.x - last.x, v.location.y - last.y) >= 1 {
                             live.append(v.location)
-                            pending.append(p)
-                            if Date().timeIntervalSince(lastCommit) > 0.12 {
-                                model.continueStroke(to: pending)
-                                pending = []
-                                lastCommit = Date()
-                            }
+                            pending.append(uncropped(v.location))
                         }
                     } else {
-                        let a = uncropped(v.startLocation)
-                        gradientID = model.setGradient(from: a, to: p, id: dragging ? gradientID : nil)
+                        liveGradient = (v.startLocation, v.location)
                     }
                     dragging = true
                     hover = v.location
                 }
-                .onEnded { _ in
-                    if isBrush { model.continueStroke(to: pending) }
+                .onEnded { v in
+                    if isBrush, let first = pending.first {
+                        model.beginStroke(at: first, then: Array(pending.dropFirst()))
+                    } else if !isBrush {
+                        _ = model.setGradient(from: uncropped(v.startLocation), to: uncropped(v.location), id: nil)
+                    }
                     pending = []
                     live = []
+                    liveGradient = nil
                     dragging = false
                     gradientID = nil
                     model.maskDrawing = false
@@ -260,6 +259,28 @@ struct MaskOverlay: View {
         case .maskLinear: return "Drag from full effect to none · Esc to stop"
         case .maskRadial: return "Drag from the center outward (ellipse; ⇧ for a circle) · Esc to stop"
         default: return ""
+        }
+    }
+
+    /// Outline of the gradient being dragged (view points).
+    @ViewBuilder private func liveGuide(_ a: CGPoint, _ b: CGPoint) -> some View {
+        if model.pickMode == .maskRadial {
+            let circle = NSEvent.modifierFlags.contains(.shift)
+            let rx = circle ? hypot(b.x - a.x, b.y - a.y) : abs(b.x - a.x)
+            let ry = circle ? rx : abs(b.y - a.y)
+            Ellipse().fill(Color.red.opacity(0.25))
+                .overlay(Ellipse().stroke(Color.white, lineWidth: 1))
+                .frame(width: rx * 2, height: ry * 2).position(a).allowsHitTesting(false)
+        } else {
+            let dx = b.x - a.x, dy = b.y - a.y
+            let len = max(1, hypot(dx, dy))
+            let nx = -dy / len * 2000, ny = dx / len * 2000
+            Path { p in
+                p.move(to: CGPoint(x: a.x - nx, y: a.y - ny)); p.addLine(to: CGPoint(x: a.x + nx, y: a.y + ny))
+                p.move(to: CGPoint(x: b.x - nx, y: b.y - ny)); p.addLine(to: CGPoint(x: b.x + nx, y: b.y + ny))
+            }
+            .stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [5, 4]))
+            .allowsHitTesting(false)
         }
     }
 

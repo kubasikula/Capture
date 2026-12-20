@@ -283,6 +283,25 @@ enum Layers {
     }
 
     private static let cache = NSCache<NSString, CIImage>()
+    private static let stampCache = NSCache<NSString, CGImage>()
+
+    /// A soft round brush tip, drawn once and reused for every stamp of a stroke.
+    private static func stamp(radius r: CGFloat, hardness: Double, value: CGFloat) -> CGImage? {
+        let d = max(2, Int((r * 2).rounded(.up)))
+        let key = "\(d)-\(Int(hardness))-\(Int(value))" as NSString
+        if let s = stampCache.object(forKey: key) { return s }
+        guard let c = CGContext(data: nil, width: d, height: d, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpace(name: CGColorSpace.linearSRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let g = CGGradient(colorSpace: CGColorSpace(name: CGColorSpace.linearSRGB)!,
+                                 colorComponents: [value, value, value, 1, value, value, value, 1, value, value, value, 0] as [CGFloat],
+                                 locations: [0, CGFloat(min(0.98, hardness / 100)), 1], count: 3) else { return nil }
+        let center = CGPoint(x: CGFloat(d) / 2, y: CGFloat(d) / 2)
+        c.drawRadialGradient(g, startCenter: center, startRadius: 0, endCenter: center, endRadius: CGFloat(d) / 2, options: [])
+        let img = c.makeImage()
+        if let img = img { stampCache.setObject(img, forKey: key) }
+        return img
+    }
 
     /// Rasterizes the strokes in order (each paint or erase applies on top of the previous ones).
     private static func strokesImage(_ layer: Layer, size: CGSize) -> CIImage? {
@@ -290,30 +309,32 @@ enum Layers {
         if let hit = cache.object(forKey: key) { return hit }
 
         let long = max(size.width, size.height)
-        let scale = min(1, 2048 / long)
+        let scale = min(1, 1536 / long)
         let w = max(2, Int(size.width * scale)), h = max(2, Int(size.height * scale))
-        func gray() -> CGContext? {
-            let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
-                              space: CGColorSpace(name: CGColorSpace.linearGray)!, bitmapInfo: CGImageAlphaInfo.none.rawValue)
-            c?.setFillColor(gray: 0, alpha: 1)
+        let rgb = CGColorSpace(name: CGColorSpace.linearSRGB)!
+        func context() -> CGContext? {
+            let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: rgb,
+                              bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+            c?.setFillColor(red: 0, green: 0, blue: 0, alpha: 1)
             c?.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            c?.interpolationQuality = .low
             return c
         }
         // `paintCtx` holds what the strokes painted; `eraseCtx` what they erased from the
         // rest of the mask (gradients, fill). A later paint stroke clears earlier erasing.
-        guard let paintCtx = gray(), let eraseCtx = gray() else { return nil }
-        let space = CGColorSpace(name: CGColorSpace.linearGray)!
+        guard let paintCtx = context(), let eraseCtx = context() else { return nil }
         let longPx = CGFloat(max(w, h))
         for st in layer.strokes {
             let r = max(1, CGFloat(st.radius) * longPx)
-            let hard = CGFloat(min(0.98, st.hardness / 100))
             var pts: [CGPoint] = []
             var i = 0
             while i + 1 < st.points.count {
                 pts.append(CGPoint(x: CGFloat(st.points[i]) * CGFloat(w), y: CGFloat(1 - st.points[i + 1]) * CGFloat(h)))
                 i += 2
             }
-            guard let first = pts.first else { continue }
+            guard let first = pts.first,
+                  let white = stamp(radius: r, hardness: st.hardness, value: 1),
+                  let black = stamp(radius: r, hardness: st.hardness, value: 0) else { continue }
             // Stamp along the path, a quarter of the radius apart.
             var stamps = [first]
             let step = max(1, r * 0.25)
@@ -327,26 +348,22 @@ enum Layers {
                     }
                 }
             }
-            func draw(_ c: CGContext, value v: CGFloat) {
-                guard let grad = CGGradient(colorSpace: space, colorComponents: [v, 1, v, 1, v, 0] as [CGFloat],
-                                            locations: [0, hard, 1], count: 3) else { return }
+            func draw(_ c: CGContext, _ img: CGImage) {
                 // The whole stroke goes into its own layer, laid down once with the flow,
                 // so overlapping stamps of one stroke don't build up.
                 c.saveGState()
                 c.setAlpha(CGFloat(st.flow / 100))
                 c.beginTransparencyLayer(auxiliaryInfo: nil)
-                for p in stamps {
-                    c.drawRadialGradient(grad, startCenter: p, startRadius: 0, endCenter: p, endRadius: r, options: [])
-                }
+                for p in stamps { c.draw(img, in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)) }
                 c.endTransparencyLayer()
                 c.restoreGState()
             }
             if st.erase {
-                draw(paintCtx, value: 0)
-                draw(eraseCtx, value: 1)
+                draw(paintCtx, black)
+                draw(eraseCtx, white)
             } else {
-                draw(paintCtx, value: 1)
-                draw(eraseCtx, value: 0)
+                draw(paintCtx, white)
+                draw(eraseCtx, black)
             }
         }
         guard let pcg = paintCtx.makeImage(), let ecg = eraseCtx.makeImage() else { return nil }

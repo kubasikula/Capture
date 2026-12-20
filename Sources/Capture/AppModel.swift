@@ -1061,12 +1061,18 @@ final class AppModel: ObservableObject {
         tool = .hand
     }
 
-    func beginStroke(at p: CGPoint) {
+    /// Adds a whole painted stroke in one change (one recalculation, one undo step).
+    func beginStroke(at p: CGPoint, then rest: [CGPoint] = []) {
         let erase = pickMode == .maskErase
-        editLayer { l in
-            l.strokes.append(MaskStroke(points: [Double(p.x), Double(p.y)], radius: brushRadius,
-                                        hardness: brushHardness, flow: brushFlow, erase: erase))
+        var st = MaskStroke(points: [Double(p.x), Double(p.y)], radius: brushRadius,
+                            hardness: brushHardness, flow: brushFlow, erase: erase)
+        for q in rest {
+            let n = st.points.count
+            let dx = Double(q.x) - st.points[n - 2], dy = Double(q.y) - st.points[n - 1]
+            if (dx * dx + dy * dy).squareRoot() < st.radius * 0.1 { continue }
+            st.points += [Double(q.x), Double(q.y)]
         }
+        editLayer { l in l.strokes.append(st) }
     }
 
     func continueStroke(to points: [CGPoint]) {

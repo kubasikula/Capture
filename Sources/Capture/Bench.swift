@@ -109,6 +109,25 @@ enum Bench {
             lap("render with a layer (gradient + brush)")
             _ = Renderer.shared.renderForDisplay(Pipeline.apply(ls, to: b.proxy, context: b.context))
             lap("render with a layer again")
+            // A heavily painted mask: 40 strokes of 60 points, then one more stroke added.
+            var heavy = layer
+            heavy.strokes = (0..<40).map { k in
+                var pts: [Double] = []
+                for j in 0..<60 { pts += [0.1 + Double(j) / 80, 0.1 + Double(k) / 50 + sin(Double(j) / 5) * 0.02] }
+                return MaskStroke(points: pts, radius: 0.04, hardness: 50, flow: 100, erase: k % 7 == 6)
+            }
+            var hs = EditSettings(); hs.layers = [heavy]
+            let th = Date()
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(hs, to: b.proxy, context: b.context))
+            print(String(format: "%8.0f ms  render with 40 painted strokes", Date().timeIntervalSince(th) * 1000))
+            heavy.strokes.append(MaskStroke(points: [0.5, 0.5, 0.6, 0.6], radius: 0.05, hardness: 50, flow: 100, erase: false))
+            hs.layers = [heavy]
+            let th2 = Date()
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(hs, to: b.proxy, context: b.context))
+            print(String(format: "%8.0f ms  render after adding one more stroke", Date().timeIntervalSince(th2) * 1000))
+            let th3 = Date()
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(hs, to: b.proxy, context: b.context))
+            print(String(format: "%8.0f ms  render again (mask cached, e.g. moving a slider)", Date().timeIntervalSince(th3) * 1000))
             for (name, p) in [("left (gradient full)", CGPoint(x: 0.05, y: 0.5)), ("middle (none)", CGPoint(x: 0.6, y: 0.6)),
                               ("brush", CGPoint(x: 0.85, y: 0.25))] {
                 if let x = Renderer.shared.sample(base, at: p), let y = Renderer.shared.sample(lay, at: p) {
