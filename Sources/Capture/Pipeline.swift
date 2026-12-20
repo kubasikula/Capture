@@ -8,6 +8,8 @@ struct RenderContext {
     var autoHaze = RGBColor(r: 0.8, g: 0.8, b: 0.8)
     /// Long side of the photo at full resolution (0 = same as the image being processed).
     var fullLongSide: Double = 0
+    /// Lens profile correction for this photo (nil = none).
+    var lens: LensCorrection? = nil
 }
 
 /// Turns an image plus edit settings into the edited image.
@@ -18,7 +20,7 @@ enum Pipeline {
         // tools like sharpening and grain look the same on the preview and the export.
         let long = Double(max(input.extent.width, input.extent.height))
         let pxScale = ctx.fullLongSide > 0 ? min(1, long / ctx.fullLongSide) : 1
-        var img = geometry(s, input)
+        var img = geometry(s, input, lens: ctx.lens)
         img = tone(s, img, ctx)
         img = local(s, img)
         img = Detail.apply(s, img, pxScale: CGFloat(pxScale))
@@ -27,7 +29,7 @@ enum Pipeline {
 
     // MARK: - Geometry
 
-    static func rotatedAndStraightened(_ s: EditSettings, _ input: CIImage) -> CIImage {
+    static func rotatedAndStraightened(_ s: EditSettings, _ input: CIImage, lens: LensCorrection? = nil) -> CIImage {
         var img = input
         switch ((s.rotationSteps % 4) + 4) % 4 {
         case 1: img = img.oriented(.right)
@@ -36,6 +38,7 @@ enum Pipeline {
         default: break
         }
         img = toOrigin(img)
+        if let lc = lens, s.lensProfile != "none" { img = Lens.applyProfile(lc, s, img) }
         if Lens.isNeeded(s) { img = Lens.apply(s, img) }
 
         if abs(s.straighten) > 0.01 {
@@ -48,8 +51,8 @@ enum Pipeline {
         return img
     }
 
-    static func geometry(_ s: EditSettings, _ input: CIImage) -> CIImage {
-        var img = rotatedAndStraightened(s, input)
+    static func geometry(_ s: EditSettings, _ input: CIImage, lens: LensCorrection? = nil) -> CIImage {
+        var img = rotatedAndStraightened(s, input, lens: lens)
         if !s.spots.isEmpty { img = Detail.heal(s.spots, img) }
         if !s.crop.isFull {
             let e = img.extent

@@ -3,19 +3,35 @@ import SwiftUI
 struct LensCorrectionSection: View {
     @EnvironmentObject var model: AppModel
 
+    private var autoTitle: String {
+        if let name = model.detectedLensName { return "Auto (\(name))" }
+        return "Auto"
+    }
+
     var body: some View {
         PanelSection(title: "Lens Correction", onReset: {
             var s = model.settings
             s.distortion = 0; s.hideDistorted = true; s.lightFalloff = 0; s.sharpnessFalloff = 0
             s.caEnabled = false; s.caRed = 0; s.caBlue = 0; s.diffraction = false
+            s.lensProfile = "auto"; s.profileDistortion = 100; s.profileLight = 100; s.profileTCA = true
             model.settings = s
         }) {
-            HStack {
-                Text("Profile").font(.system(size: 12))
-                Spacer()
-                Text("Manual").font(.system(size: 12)).foregroundColor(.secondary)
+            Picker("Profile", selection: $model.settings.lensProfile) {
+                Text(autoTitle).tag("auto")
+                Text("None").tag("none")
+                Divider()
+                ForEach(LensProfiles.names, id: \.self) { Text($0).tag($0) }
             }
-            .help("Lens profiles are not available yet; set the corrections by hand.")
+            .font(.system(size: 12))
+            .help("Auto uses the lens written in the photo. Profiles from the Lensfun database (CC BY-SA 3.0).")
+            if model.activeLens != nil {
+                AdjustSlider(title: "Profile Distortion", key: \.profileDistortion, range: 0...100, format: "%.0f %%")
+                AdjustSlider(title: "Profile Light Falloff", key: \.profileLight, range: 0...100, format: "%.0f %%")
+                Toggle("Profile Color Fringes", isOn: $model.settings.profileTCA).font(.system(size: 12))
+            } else if model.settings.lensProfile == "auto" {
+                Text(model.shotInfo.lens.map { "No profile for \($0)" } ?? "The photo does not name its lens")
+                    .font(.caption2).foregroundColor(.secondary)
+            }
             HStack {
                 Toggle("Chromatic Aberration", isOn: Binding(
                     get: { model.settings.caEnabled },

@@ -54,6 +54,7 @@ final class AppModel: ObservableObject {
         didSet {
             guard settings != oldValue else { return }
             if !suppressHistory { recordUndo(oldValue) }
+            updateLens()
             scheduleRender()
             scheduleSave()
         }
@@ -125,6 +126,29 @@ final class AppModel: ObservableObject {
     }
 
     private var loaded: LoadedImage?
+    /// Lens profile in use for the current photo and the one found from its EXIF.
+    @Published private(set) var activeLens: LensCorrection?
+    @Published private(set) var detectedLensName: String?
+    private var lensKey = ""
+
+    /// Works out the lens profile correction from the photo's lens, focal length and aperture.
+    func updateLens() {
+        let info = shotInfo
+        let key = "\(settings.lensProfile)|\(info.lens ?? "")|\(info.focalLength ?? 0)|\(info.aperture ?? 0)"
+        guard key != lensKey else { return }
+        lensKey = key
+        let detected = LensProfiles.match(info.lens)
+        let entry: LensProfiles.Entry?
+        switch settings.lensProfile {
+        case "none": entry = nil
+        case "auto": entry = detected
+        default: entry = LensProfiles.entry(named: settings.lensProfile)
+        }
+        let lc = entry.map { LensProfiles.correction(for: $0, focal: info.focalLength, aperture: info.aperture) }
+        if detectedLensName != detected?.name { detectedLensName = detected?.name }
+        if activeLens != lc { activeLens = lc }
+        if loaded != nil, loaded?.context.lens != lc { loaded?.context.lens = lc }
+    }
     private var cache: [URL: LoadedImage] = [:]
     private var cacheOrder: [URL] = []
     private var shotInfoCache: [URL: ShotInfo] = [:]
@@ -496,6 +520,7 @@ final class AppModel: ObservableObject {
                 guard token == self.loadToken else { return }
                 self.shotInfoCache[url] = info
                 self.shotInfo = info
+                self.updateLens()
                 if self.isLoading, preview != nil { self.histogram = hist ?? Histogram() }
             }
         }
@@ -537,6 +562,7 @@ final class AppModel: ObservableObject {
                               image.fromCache ? "Opened from saved preview" : (image.isDraft ? "Quick RAW preview" : "Decoded RAW"),
                               secs, image.engine, openTiming)
         loaded = image
+        lensKey = ""
         engineName = image.engine
         pixelSize = image.pixelSize
         shotInfo = info
@@ -550,6 +576,7 @@ final class AppModel: ObservableObject {
             saveWork?.cancel()
         }
         // Otherwise keep the settings shown since open(), including edits made while loading.
+        updateLens()
         scheduleRender()
     }
 
@@ -565,6 +592,8 @@ final class AppModel: ObservableObject {
                     self.store(image)
                     if self.selected == url, self.loaded?.isDraft == true {
                         self.loaded = image
+                        self.lensKey = ""
+                        self.updateLens()
                         self.scheduleRender()
                     }
                 }
@@ -684,7 +713,7 @@ final class AppModel: ObservableObject {
         guard let p = loaded?.proxy else { return }
         var s = settings
         s.crop = .full
-        let geo = Pipeline.rotatedAndStraightened(s, p).extent.size
+        let geo = Pipeline.rotatedAndStraightened(s, p, lens: loaded?.context.lens).extent.size
         guard let ratio = cropAspect.ratio(imageSize: geo) else { return }
         let rn = CropMath.normalizedRatio(ratio, imageSize: geo)
         settings.crop = CropMath.fit(ratio: rn, inside: settings.crop)
@@ -1057,7 +1086,7 @@ final class AppModel: ObservableObject {
                 var base = s
                 base.wbKelvin = nil
                 base.wbTint = nil
-                var raw = Pipeline.geometry(base, proxy)
+                var raw = Pipeline.geometry(base, proxy, lens: ctx.lens)
                 if base.exposure != 0 {
                     raw = raw.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: base.exposure])
                 }
@@ -1101,7 +1130,7 @@ final class AppModel: ObservableObject {
                 }
             case .normalizeTarget, .normalizeSource:
                 // Sample after exposure and white balance, before Normalize itself.
-                var raw = Pipeline.geometry(s, proxy)
+                var raw = Pipeline.geometry(s, proxy, lens: ctx.lens)
                 if s.exposure != 0 {
                     raw = raw.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: s.exposure])
                 }

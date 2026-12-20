@@ -25,7 +25,7 @@ struct LoadedImage {
     let proxy: CIImage
     let engine: String
     let pixelSize: CGSize
-    let context: RenderContext
+    var context: RenderContext
     let makeFull: () throws -> CIImage
     var fromCache = false
     /// Decoded quickly at lower quality; a full-quality preview follows.

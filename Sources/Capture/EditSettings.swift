@@ -334,6 +334,11 @@ struct EditSettings: Codable, Equatable {
     var moirePattern: Double = 8    // 1...30, pattern size
     var spots: [Spot] = []
 
+    // Lens profile
+    var lensProfile = "auto"            // "auto" (from the photo), "none", or a profile name
+    var profileDistortion: Double = 100 // 0...100 %
+    var profileLight: Double = 100      // 0...100 %
+    var profileTCA = true
     // Lens
     var distortion: Double = 0          // -100...100
     var hideDistorted = true
@@ -408,6 +413,10 @@ struct EditSettings: Codable, Equatable {
         moireAmount = v(.moireAmount, 0.0)
         moirePattern = v(.moirePattern, 8.0)
         spots = v(.spots, [Spot]())
+        lensProfile = v(.lensProfile, "auto")
+        profileDistortion = v(.profileDistortion, 100.0)
+        profileLight = v(.profileLight, 100.0)
+        profileTCA = v(.profileTCA, true)
         distortion = v(.distortion, 0.0)
         hideDistorted = v(.hideDistorted, true)
         lightFalloff = v(.lightFalloff, 0.0)
@@ -435,6 +444,10 @@ struct EditSettings: Codable, Equatable {
         s.flip = flip
         s.distortion = distortion
         s.hideDistorted = hideDistorted
+        s.lensProfile = lensProfile
+        s.profileDistortion = profileDistortion
+        s.profileTCA = profileTCA
+        s.profileLight = 0
         s.keystoneV = keystoneV
         s.keystoneH = keystoneH
         s.keystoneAmount = keystoneAmount

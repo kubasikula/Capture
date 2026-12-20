@@ -54,6 +54,7 @@ for s in 16 32 128 256 512; do
   sips -z $d $d "$ROOT/Support/AppIcon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" > /dev/null
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
+cp "$ROOT/Support/LensProfiles.json" "$APP/Contents/Resources/LensProfiles.json"
 
 # Ad-hoc signature so macOS accepts the app after "Open" from the context menu.
 codesign --force --deep --sign - "$APP"
