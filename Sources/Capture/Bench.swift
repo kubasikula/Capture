@@ -209,10 +209,40 @@ enum Bench {
                          png.map { "\($0.count / 1024) KB" } ?? "failed"))
             if let png = png { try? png.write(to: outDir.appendingPathComponent("\(label).png")) }
             if let png = png { ascii(png) }
+            if let png = png { print("    edge pixels (soft 10-90 %): " + softShare(png)) }
             let t2 = Date()
             _ = AutoMask.compute(kind, image: img.proxy)
             print(String(format: "%8.0f ms  %@ mask again", Date().timeIntervalSince(t2) * 1000, label))
         }
+        // Subject without the automatic edge fitting, and Refine Mask on the people mask.
+        let keep = AutoMask.autoRefineRadius
+        AutoMask.autoRefineRadius = 0
+        if let raw = AutoMask.compute(.subject, image: img.proxy) {
+            print("    subject unrefined, edge pixels: " + softShare(raw))
+        }
+        AutoMask.autoRefineRadius = keep
+        if let ppl = AutoMask.compute(.people, image: img.proxy),
+           let src = CGImageSourceCreateWithData(ppl as CFData, nil),
+           let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) {
+            for r in [4, 10, 20] {
+                let t = Date()
+                let out = AutoMask.refine(mask: CIImage(cgImage: cg, options: [.colorSpace: NSNull()]), photo: img.proxy, radius: r)
+                print(String(format: "%8.0f ms  refine people r=%d, edge pixels: %@", Date().timeIntervalSince(t) * 1000, r,
+                             out.map { softShare($0) } ?? "failed"))
+                if r == 10, let out = out { ascii(out) }
+            }
+        }
+    }
+
+    /// Share of pixels between 10 % and 90 % (the soft edge band) and of pixels over 50 %.
+    private static func softShare(_ data: Data) -> String {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil),
+              let bytes = cg.dataProvider?.data as Data? else { return "?" }
+        var soft = 0, on = 0
+        for v in bytes { if v > 25 && v < 230 { soft += 1 }; if v >= 128 { on += 1 } }
+        return String(format: "%.2f %% soft, %.1f %% inside", Double(soft) * 100 / Double(bytes.count),
+                      Double(on) * 100 / Double(bytes.count))
     }
 
     /// A rough picture of a gray image in the log (64 × 24 characters).
