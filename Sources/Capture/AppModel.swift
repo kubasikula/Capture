@@ -1110,6 +1110,38 @@ final class AppModel: ObservableObject {
         return newID
     }
 
+    @Published var autoMaskStatus = ""
+
+    /// Makes a new layer whose mask is found automatically (C1's Subject / Background / People).
+    func autoMask(_ kind: AutoMask.Kind) {
+        guard let loaded = loaded else { return }
+        var s = settings
+        s.crop = .full
+        let proxy = loaded.proxy, lens = loaded.context.lens
+        let names: [AutoMask.Kind: String] = [.subject: "Subject Mask", .background: "Background Mask", .people: "People Mask"]
+        autoMaskStatus = "Finding \(kind.rawValue)…"
+        let photo = selected
+        renderQueue.async { [weak self] in
+            let t = Date()
+            let geo = Pipeline.rotatedAndStraightened(s, proxy, lens: lens)
+            let png = AutoMask.compute(kind, image: geo)
+            let secs = Date().timeIntervalSince(t)
+            DispatchQueue.main.async {
+                guard let self = self, self.selected == photo else { return }
+                guard let png = png else {
+                    self.autoMaskStatus = kind == .people ? "No people found." : "Nothing found."
+                    return
+                }
+                var layer = Layer(name: names[kind] ?? "Mask")
+                layer.aiMask = png
+                layer.aiInvert = kind == .background
+                self.settings.layers.append(layer)
+                self.selectedLayerID = layer.id
+                self.autoMaskStatus = String(format: "%@ found in %.1f s. Paint with B / E to refine.", names[kind] ?? "Mask", secs)
+            }
+        }
+    }
+
     func deleteSpot(_ id: UUID?) {
         guard let id = id else { return }
         settings.spots.removeAll { $0.id == id }

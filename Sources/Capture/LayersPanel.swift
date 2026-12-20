@@ -31,6 +31,18 @@ struct LayersSection: View {
                         resetValue: 100, onReset: nil, track: nil)
                 .disabled(layer == nil)
 
+            // Automatic masks: each makes a new layer.
+            HStack(spacing: 4) {
+                Button { model.autoMask(.subject) } label: { Label("Subject", systemImage: "person.crop.square") }
+                Button { model.autoMask(.background) } label: { Label("Background", systemImage: "photo") }
+                Button { model.autoMask(.people) } label: { Label("People", systemImage: "person.2") }
+            }
+            .font(.system(size: 11))
+            .controlSize(.small)
+            if !model.autoMaskStatus.isEmpty {
+                Text(model.autoMaskStatus).font(.caption2).foregroundColor(.secondary)
+            }
+
             // Layer list, Background first.
             VStack(spacing: 1) {
                 row(title: "Background", id: nil, enabled: nil)
@@ -76,6 +88,9 @@ struct LayersSection: View {
                         Button("Clear Mask") { model.editLayer { $0.filled = false; $0.strokes = []; $0.gradients = [] } }
                         Button(l.invert ? "Don't Invert Mask" : "Invert Mask") { model.editLayer { $0.invert.toggle() } }
                         Button("Remove Gradients") { model.editLayer { $0.gradients = [] } }
+                        if l.aiMask != nil {
+                            Button("Remove Automatic Mask") { model.editLayer { $0.aiMask = nil } }
+                        }
                     }
                     .menuStyle(.borderlessButton)
                     .frame(width: 60)

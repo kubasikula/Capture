@@ -102,13 +102,16 @@ struct Layer: Codable, Equatable, Identifiable {
     var strokes: [MaskStroke] = []
     var gradients: [MaskGradient] = []
     var luma = LumaRange()
+    /// Automatic mask (subject, background, people) as a gray PNG of the rotated, uncropped photo.
+    var aiMask: Data?
+    var aiInvert = false
 
-    var hasMask: Bool { filled || !strokes.isEmpty || !gradients.isEmpty }
+    var hasMask: Bool { filled || !strokes.isEmpty || !gradients.isEmpty || aiMask != nil }
 
     init(name: String) { self.name = name }
 
     enum CodingKeys: String, CodingKey {
-        case id, name, enabled, opacity, settings, adjust, filled, invert, strokes, gradients, luma
+        case id, name, enabled, opacity, settings, adjust, filled, invert, strokes, gradients, luma, aiMask, aiInvert
     }
 
     func encode(to encoder: Encoder) throws {
@@ -117,6 +120,7 @@ struct Layer: Codable, Equatable, Identifiable {
         try c.encode(opacity, forKey: .opacity); try c.encode(settings, forKey: .settings)
         try c.encode(filled, forKey: .filled); try c.encode(invert, forKey: .invert)
         try c.encode(strokes, forKey: .strokes); try c.encode(gradients, forKey: .gradients); try c.encode(luma, forKey: .luma)
+        try c.encodeIfPresent(aiMask, forKey: .aiMask); try c.encode(aiInvert, forKey: .aiInvert)
     }
 
     static let neutral = EditSettings()
@@ -139,6 +143,8 @@ struct Layer: Codable, Equatable, Identifiable {
         strokes = (try? c.decode([MaskStroke].self, forKey: .strokes)) ?? []
         gradients = (try? c.decode([MaskGradient].self, forKey: .gradients)) ?? []
         luma = (try? c.decode(LumaRange.self, forKey: .luma)) ?? LumaRange()
+        aiMask = try? c.decode(Data.self, forKey: .aiMask)
+        aiInvert = (try? c.decode(Bool.self, forKey: .aiInvert)) ?? false
     }
 }
 
@@ -213,6 +219,12 @@ enum Layers {
         var m = CIImage(color: CIColor(red: layer.filled ? 1 : 0, green: layer.filled ? 1 : 0, blue: layer.filled ? 1 : 0))
             .cropped(to: CGRect(origin: .zero, size: size))
 
+        if let png = layer.aiMask, var ai = AutoMask.image(png, id: layer.id, size: size) {
+            if layer.aiInvert {
+                ai = ai.applyingFilter("CIColorInvert")
+            }
+            m = ai.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: m])
+        }
         for g in layer.gradients {
             if let gi = gradient(g, size: size) {
                 m = gi.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: m])
