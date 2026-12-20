@@ -96,6 +96,25 @@ enum Bench {
             } else {
                 lap("no lens profile match (profiles loaded: \(LensProfiles.all.count))")
             }
+            // Layers: +1 EV through a linear gradient (left full, right none) and a brush stroke.
+            var ls = EditSettings()
+            var layer = Layer(name: "Bench")
+            layer.adjust.exposure = 1
+            layer.gradients = [MaskGradient(kind: .linear, x0: 0.1, y0: 0.5, x1: 0.4, y1: 0.5)]
+            layer.strokes = [MaskStroke(points: [0.8, 0.2, 0.85, 0.25, 0.9, 0.3], radius: 0.05, hardness: 50, flow: 100, erase: false)]
+            ls.layers = [layer]
+            let base = Pipeline.apply(EditSettings(), to: b.proxy, context: b.context)
+            let lay = Pipeline.apply(ls, to: b.proxy, context: b.context)
+            _ = Renderer.shared.renderForDisplay(lay)
+            lap("render with a layer (gradient + brush)")
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(ls, to: b.proxy, context: b.context))
+            lap("render with a layer again")
+            for (name, p) in [("left (gradient full)", CGPoint(x: 0.05, y: 0.5)), ("middle (none)", CGPoint(x: 0.6, y: 0.6)),
+                              ("brush", CGPoint(x: 0.85, y: 0.25))] {
+                if let x = Renderer.shared.sample(base, at: p), let y = Renderer.shared.sample(lay, at: p) {
+                    print(String(format: "  layer %@: green %.4f -> %.4f (x%.2f)", name, x.g, y.g, y.g / max(0.0001, x.g)))
+                }
+            }
             if let cg = cg {
                 _ = Renderer.shared.histogram(of: cg)
                 lap("histogram")
