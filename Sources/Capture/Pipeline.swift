@@ -21,6 +21,7 @@ enum Pipeline {
         let long = Double(max(input.extent.width, input.extent.height))
         let pxScale = ctx.fullLongSide > 0 ? min(1, long / ctx.fullLongSide) : 1
         var img = geometry(s, input, lens: ctx.lens)
+        img = Portrait.apply(s, img)
         img = tone(s, img, ctx)
         img = local(s, img)
         img = Layers.apply(s, img, ctx, pxScale: CGFloat(pxScale))

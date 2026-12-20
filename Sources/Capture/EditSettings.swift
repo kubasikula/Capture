@@ -333,6 +333,7 @@ struct EditSettings: Codable, Equatable {
     var moireAmount: Double = 0     // 0...100
     var moirePattern: Double = 8    // 1...30, pattern size
     var spots: [Spot] = []
+    var portrait = PortraitSettings()
 
     // Layers (local adjustments with masks), applied in order on top of everything else above.
     var layers: [Layer] = []
@@ -415,6 +416,7 @@ struct EditSettings: Codable, Equatable {
         moireAmount = v(.moireAmount, 0.0)
         moirePattern = v(.moirePattern, 8.0)
         spots = v(.spots, [Spot]())
+        portrait = v(.portrait, PortraitSettings())
         layers = v(.layers, [Layer]())
         lensProfile = v(.lensProfile, "auto")
         profileDistortion = v(.profileDistortion, 100.0)

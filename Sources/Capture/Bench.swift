@@ -184,6 +184,7 @@ enum Bench {
                          enc.flatMap { ProxyCache.lzfseDecode($0, size: sample.count) } == sample ? "identical" : "MISMATCH"))
         }
         masks(url)
+        portrait(url)
         contention(url)
         browsing(url)
         print("done")
@@ -232,6 +233,67 @@ enum Bench {
                 if r == 10, let out = out { ascii(out) }
             }
         }
+    }
+
+    /// Portrait retouching: faces found, time per render, and how much changes inside and outside the faces.
+    private static func portrait(_ url: URL) {
+        print("---- portrait ----")
+        guard let img = try? ImageLoader.load(url: url, preferred: .apple) else { return }
+        let proxy = img.proxy
+        var t = Date()
+        let faces = Portrait.detect(Pipeline.rotatedAndStraightened(EditSettings(), proxy))
+        print(String(format: "%8.0f ms  find faces: %d", Date().timeIntervalSince(t) * 1000, faces.count))
+        for f in faces {
+            print(String(format: "    face at x %.2f y %.2f, %.2f × %.2f; eyes %d/%d points, lips %d, pupils %d/%d",
+                         f.box[0], f.box[1], f.box[2], f.box[3], f.leftEye.count / 2, f.rightEye.count / 2,
+                         f.innerLips.count / 2, f.leftPupil.count / 2, f.rightPupil.count / 2))
+        }
+        guard let face = faces.first else { return }
+        let ctx = RenderContext()
+        let e = proxy.extent
+        let w = 768, h = Int(CGFloat(w) * e.height / e.width)
+        func pixels(_ s: EditSettings) -> [UInt8] {
+            let out = Pipeline.apply(s, to: proxy, context: ctx)
+            let o = out.extent
+            let small = out.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / o.width, y: CGFloat(h) / o.height))
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            Renderer.shared.context.render(small, toBitmap: &px, rowBytes: w * 4,
+                                           bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8,
+                                           colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            return px
+        }
+        var base = EditSettings()
+        base.portrait.faces = faces
+        let before = pixels(base)
+        // Face box in bitmap rows (top-down).
+        let fx0 = Int(face.box[0] * Double(w)), fx1 = Int((face.box[0] + face.box[2]) * Double(w))
+        let fy1 = h - Int(face.box[1] * Double(h)), fy0 = h - Int((face.box[1] + face.box[3] * 1.2) * Double(h))
+        for (label, change) in [("blemishes", { (p: inout PortraitSettings) in p.blemishes = 100 }),
+                                ("dark circles", { $0.darkCircles = 100 }), ("even skin", { $0.evenSkin = 100 }),
+                                ("contour", { $0.contour = 100 }), ("iris", { $0.iris = 100 }),
+                                ("eye whites", { $0.eyeWhites = 100 }), ("teeth", { $0.teeth = 100 })] {
+            var s = base
+            change(&s.portrait)
+            t = Date()
+            let after = pixels(s)
+            let ms = Date().timeIntervalSince(t) * 1000
+            var inside = 0.0, inN = 0, outside = 0.0, outN = 0, maxIn = 0
+            for y in 0..<h { for x in 0..<w {
+                let i = (y * w + x) * 4
+                let d = abs(Int(after[i]) - Int(before[i])) + abs(Int(after[i + 1]) - Int(before[i + 1])) + abs(Int(after[i + 2]) - Int(before[i + 2]))
+                if x >= fx0 && x < fx1 && y >= max(0, fy0) && y < min(h, fy1) { inside += Double(d); inN += 1; maxIn = max(maxIn, d) }
+                else { outside += Double(d); outN += 1 }
+            } }
+            print(String(format: "%8.0f ms  %@ 100: change inside face %.2f (max %d), outside %.3f", ms, label,
+                         inside / Double(max(1, inN)), maxIn, outside / Double(max(1, outN))))
+        }
+        // All at 50, for the look of it.
+        var all = base
+        all.portrait.blemishes = 50; all.portrait.darkCircles = 50; all.portrait.evenSkin = 50
+        all.portrait.iris = 50; all.portrait.eyeWhites = 50; all.portrait.teeth = 50
+        t = Date()
+        _ = pixels(all)
+        print(String(format: "%8.0f ms  everything at 50", Date().timeIntervalSince(t) * 1000))
     }
 
     /// Share of pixels between 10 % and 90 % (the soft edge band) and of pixels over 50 %.

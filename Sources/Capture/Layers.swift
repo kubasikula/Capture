@@ -184,7 +184,7 @@ enum Layers {
     }
 
     /// Full size of the uncropped photo the masks are drawn on, and where the crop sits in it.
-    private static func frame(_ s: EditSettings, _ img: CIImage) -> (size: CGSize, offset: CGPoint) {
+    static func frame(_ s: EditSettings, _ img: CIImage) -> (size: CGSize, offset: CGPoint) {
         let e = img.extent
         let c = s.crop
         if c.isFull { return (e.size, .zero) }
