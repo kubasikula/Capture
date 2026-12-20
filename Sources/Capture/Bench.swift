@@ -60,6 +60,12 @@ enum Bench {
             lap("makeProxy (downscale to 2400, half float)")
             _ = Renderer.shared.estimateHaze(proxy)
             lap("estimateHaze")
+            let (fast, _) = try LibRawDecoder.decode(url: url, preview: true, proxyMaxSide: 2400)
+            lap("LibRaw preview decode + CPU proxy total (\(Int(fast.extent.width))x\(Int(fast.extent.height)))")
+            if let a = Renderer.shared.sample(proxy, at: CGPoint(x: 0.5, y: 0.5)),
+               let b = Renderer.shared.sample(fast, at: CGPoint(x: 0.5, y: 0.5)) {
+                print(String(format: "  center color CI proxy %.4f %.4f %.4f vs CPU proxy %.4f %.4f %.4f", a.r, a.g, a.b, b.r, b.g, b.b))
+            }
         } catch {
             lap("LibRaw failed: \(error.localizedDescription)")
         }

@@ -1,6 +1,7 @@
 import Foundation
 import CoreImage
 import CoreGraphics
+import Accelerate
 
 /// RAW decoding with LibRaw (open source). Used when Apple's RAW engine
 /// cannot read a file, for example compressed RAF from some Fujifilm bodies.
@@ -21,7 +22,7 @@ enum LibRawDecoder {
     /// Decodes a RAW file. With `preview` it trades quality for speed:
     /// half resolution for Bayer sensors, single-pass demosaic for X-Trans.
     /// Returns the image and the full sensor size.
-    static func decode(url: URL, preview: Bool) throws -> (CIImage, CGSize) {
+    static func decode(url: URL, preview: Bool, proxyMaxSide: Int? = nil) throws -> (CIImage, CGSize) {
         slots.wait()
         defer { slots.signal() }
 
@@ -73,6 +74,11 @@ enum LibRawDecoder {
         let base = UnsafeRawPointer(processed).advanced(by: offset).assumingMemoryBound(to: UInt16.self)
         // Pad RGB to RGBA: Core Image takes 4-channel 16-bit directly but converts
         // 3-channel images slowly (measured ~1.5 s for a GFX 50R preview).
+        if let maxSide = proxyMaxSide {
+            let proxy = makeProxy(base, width: width, height: height, maxSide: maxSide)
+            trace?("libraw proxy (scale + linear half float, CPU)")
+            return (proxy, native)
+        }
         let pixels = width * height
         var data = Data(count: pixels * 8)
         data.withUnsafeMutableBytes { (buf: UnsafeMutableRawBufferPointer) in
@@ -104,6 +110,67 @@ enum LibRawDecoder {
             throw DecodeError.failed("Could not build the image from LibRaw output.")
         }
         return (CIImage(cgImage: cg), native)
+    }
+
+    /// sRGB-encoded 16-bit value -> linear light, as Core Image would convert it.
+    private static let linearLUT: [Float] = (0..<65536).map { i in
+        let v = Float(i) / 65535
+        return v <= 0.04045 ? v / 12.92 : powf((v + 0.055) / 1.055, 2.4)
+    }
+    private static let proxySpace = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+
+    /// Builds the preview proxy on the CPU: scale down with vImage, convert to linear half floats.
+    /// The same pixels Core Image made before (RGBAh, linear sRGB), but measured several times faster.
+    private static func makeProxy(_ base: UnsafePointer<UInt16>, width: Int, height: Int, maxSide: Int) -> CIImage {
+        let scale = min(1, Double(maxSide) / Double(max(width, height)))
+        let w = max(1, Int((Double(width) * scale).rounded()))
+        let h = max(1, Int((Double(height) * scale).rounded()))
+
+        // RGB16 -> RGBA16 (alpha 0xFFFF), then scale.
+        var rgba = [UInt16](repeating: 0xFFFF, count: width * height * 4)
+        rgba.withUnsafeMutableBufferPointer { d in
+            var si = 0, di = 0
+            for _ in 0..<(width * height) {
+                d[di] = base[si]; d[di + 1] = base[si + 1]; d[di + 2] = base[si + 2]
+                si += 3; di += 4
+            }
+        }
+        var scaled = [UInt16](repeating: 0xFFFF, count: w * h * 4)
+        if w == width && h == height {
+            scaled = rgba
+        } else {
+            rgba.withUnsafeMutableBytes { src in
+                scaled.withUnsafeMutableBytes { dst in
+                    var s = vImage_Buffer(data: src.baseAddress, height: vImagePixelCount(height),
+                                          width: vImagePixelCount(width), rowBytes: width * 8)
+                    var d = vImage_Buffer(data: dst.baseAddress, height: vImagePixelCount(h),
+                                          width: vImagePixelCount(w), rowBytes: w * 8)
+                    _ = vImageScale_ARGB16U(&s, &d, nil, vImage_Flags(kvImageNoFlags))
+                }
+            }
+        }
+        rgba = []
+
+        // Linear floats through the lookup table, then to half floats.
+        let count = w * h * 4
+        var floats = [Float](repeating: 1, count: count)
+        linearLUT.withUnsafeBufferPointer { lut in
+            scaled.withUnsafeBufferPointer { s in
+                floats.withUnsafeMutableBufferPointer { f in
+                    for i in 0..<count where i & 3 != 3 { f[i] = lut[Int(s[i])] }
+                }
+            }
+        }
+        var half = Data(count: count * 2)
+        floats.withUnsafeMutableBytes { src in
+            half.withUnsafeMutableBytes { dst in
+                var s = vImage_Buffer(data: src.baseAddress, height: 1, width: vImagePixelCount(count), rowBytes: count * 4)
+                var d = vImage_Buffer(data: dst.baseAddress, height: 1, width: vImagePixelCount(count), rowBytes: count * 2)
+                _ = vImageConvert_PlanarFtoPlanar16F(&s, &d, vImage_Flags(kvImageNoFlags))
+            }
+        }
+        return CIImage(bitmapData: half, bytesPerRow: w * 8, size: CGSize(width: w, height: h),
+                       format: .RGBAh, colorSpace: proxySpace)
     }
 
     /// The embedded JPEG preview, if the file has one.
