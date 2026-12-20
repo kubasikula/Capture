@@ -303,6 +303,64 @@ enum Layers {
         return img
     }
 
+    private final class RasterState {
+        var strokes: [MaskStroke] = []
+        let paint: CGContext
+        let erase: CGContext
+        init(paint: CGContext, erase: CGContext) { self.paint = paint; self.erase = erase }
+    }
+    private static var rasterStates: [String: RasterState] = [:]
+    private static let rasterLock = NSLock()
+
+    private static func drawStroke(_ st: MaskStroke, paint paintCtx: CGContext, erase eraseCtx: CGContext,
+                                   w: Int, h: Int, longPx: CGFloat) {
+
+            let r = max(1, CGFloat(st.radius) * longPx)
+            var pts: [CGPoint] = []
+            var i = 0
+            while i + 1 < st.points.count {
+                pts.append(CGPoint(x: CGFloat(st.points[i]) * CGFloat(w), y: CGFloat(1 - st.points[i + 1]) * CGFloat(h)))
+                i += 2
+            }
+            guard let first = pts.first,
+                  let white = stamp(radius: r, hardness: st.hardness, value: 1),
+                  let black = stamp(radius: r, hardness: st.hardness, value: 0) else { return }
+            // Stamp along the path, a quarter of the radius apart.
+            var stamps = [first]
+            let step = max(1, r * 0.25)
+            if pts.count > 1 {
+                for j in 1..<pts.count {
+                    let p0 = pts[j - 1], p1 = pts[j]
+                    let n = max(1, Int(hypot(p1.x - p0.x, p1.y - p0.y) / step))
+                    for k in 1...n {
+                        let t = CGFloat(k) / CGFloat(n)
+                        stamps.append(CGPoint(x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t))
+                    }
+                }
+            }
+            func draw(_ c: CGContext, _ img: CGImage) {
+                // The whole stroke goes into its own layer, laid down once with the flow,
+                // so overlapping stamps of one stroke don't build up.
+                if st.flow >= 100 {
+                    for p in stamps { c.draw(img, in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)) }
+                    return
+                }
+                c.saveGState()
+                c.setAlpha(CGFloat(st.flow / 100))
+                c.beginTransparencyLayer(auxiliaryInfo: nil)
+                for p in stamps { c.draw(img, in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)) }
+                c.endTransparencyLayer()
+                c.restoreGState()
+            }
+            if st.erase {
+                draw(paintCtx, black)
+                draw(eraseCtx, white)
+            } else {
+                draw(paintCtx, white)
+                draw(eraseCtx, black)
+            }
+            }
+
     /// Rasterizes the strokes in order (each paint or erase applies on top of the previous ones).
     private static func strokesImage(_ layer: Layer, size: CGSize) -> CIImage? {
         let key = "\(layer.id)-\(layer.strokes.hashValue)-\(Int(size.width))x\(Int(size.height))" as NSString
@@ -320,51 +378,31 @@ enum Layers {
             c?.interpolationQuality = .low
             return c
         }
-        // `paintCtx` holds what the strokes painted; `eraseCtx` what they erased from the
-        // rest of the mask (gradients, fill). A later paint stroke clears earlier erasing.
-        guard let paintCtx = context(), let eraseCtx = context() else { return nil }
+        // `paint` holds what the strokes painted; `erase` what they erased from the rest of the
+        // mask (gradients, fill). A later paint stroke clears earlier erasing.
+        // The canvases are kept per layer: a new stroke is drawn on top, not the whole mask again.
+        rasterLock.lock()
+        defer { rasterLock.unlock() }
+        let stateKey = "\(layer.id)-\(w)x\(h)"
+        var state = rasterStates[stateKey]
+        if let s = state, !(layer.strokes.count >= s.strokes.count && Array(layer.strokes.prefix(s.strokes.count)) == s.strokes) {
+            state = nil
+        }
+        if state == nil {
+            guard let p = context(), let e = context() else { return nil }
+            state = RasterState(paint: p, erase: e)
+        }
+        guard let st8 = state else { return nil }
+        let paintCtx = st8.paint, eraseCtx = st8.erase
         let longPx = CGFloat(max(w, h))
-        for st in layer.strokes {
-            let r = max(1, CGFloat(st.radius) * longPx)
-            var pts: [CGPoint] = []
-            var i = 0
-            while i + 1 < st.points.count {
-                pts.append(CGPoint(x: CGFloat(st.points[i]) * CGFloat(w), y: CGFloat(1 - st.points[i + 1]) * CGFloat(h)))
-                i += 2
-            }
-            guard let first = pts.first,
-                  let white = stamp(radius: r, hardness: st.hardness, value: 1),
-                  let black = stamp(radius: r, hardness: st.hardness, value: 0) else { continue }
-            // Stamp along the path, a quarter of the radius apart.
-            var stamps = [first]
-            let step = max(1, r * 0.25)
-            if pts.count > 1 {
-                for j in 1..<pts.count {
-                    let p0 = pts[j - 1], p1 = pts[j]
-                    let n = max(1, Int(hypot(p1.x - p0.x, p1.y - p0.y) / step))
-                    for k in 1...n {
-                        let t = CGFloat(k) / CGFloat(n)
-                        stamps.append(CGPoint(x: p0.x + (p1.x - p0.x) * t, y: p0.y + (p1.y - p0.y) * t))
-                    }
-                }
-            }
-            func draw(_ c: CGContext, _ img: CGImage) {
-                // The whole stroke goes into its own layer, laid down once with the flow,
-                // so overlapping stamps of one stroke don't build up.
-                c.saveGState()
-                c.setAlpha(CGFloat(st.flow / 100))
-                c.beginTransparencyLayer(auxiliaryInfo: nil)
-                for p in stamps { c.draw(img, in: CGRect(x: p.x - r, y: p.y - r, width: r * 2, height: r * 2)) }
-                c.endTransparencyLayer()
-                c.restoreGState()
-            }
-            if st.erase {
-                draw(paintCtx, black)
-                draw(eraseCtx, white)
-            } else {
-                draw(paintCtx, white)
-                draw(eraseCtx, black)
-            }
+        for st in layer.strokes.dropFirst(st8.strokes.count) {
+            drawStroke(st, paint: paintCtx, erase: eraseCtx, w: w, h: h, longPx: longPx)
+        }
+        st8.strokes = layer.strokes
+        rasterStates[stateKey] = st8
+        // Keep memory in check: only a few layers' canvases stay around.
+        if rasterStates.count > 4 {
+            for k in rasterStates.keys where k != stateKey { rasterStates[k] = nil; if rasterStates.count <= 4 { break } }
         }
         guard let pcg = paintCtx.makeImage(), let ecg = eraseCtx.makeImage() else { return nil }
         // Paint -> red, erase -> green.
