@@ -128,6 +128,19 @@ enum ImageLoader {
         }
     }
 
+    private static var failedModels = Set<String>()
+    private static let failLock = NSLock()
+    private static var appleFailed: Set<String> { failLock.lock(); defer { failLock.unlock() }; return failedModels }
+
+    /// Camera maker and model from the file's EXIF (cheap: reads only the header).
+    static func cameraModel(_ url: URL) -> String? {
+        guard let src = CGImageSourceCreateWithURL(url as CFURL, [kCGImageSourceShouldCache: false] as CFDictionary),
+              let props = CGImageSourceCopyPropertiesAtIndex(src, 0, nil) as? [CFString: Any],
+              let tiff = props[kCGImagePropertyTIFFDictionary] as? [CFString: Any],
+              let model = tiff[kCGImagePropertyTIFFModel] as? String else { return nil }
+        return model
+    }
+
     private static func decode(url: URL, preferred: RawEngine) throws -> LoadedImage {
         let maxSide = proxyMaxSide
         var errors: [String] = []
@@ -137,7 +150,14 @@ enum ImageLoader {
             for engine in order {
                 switch engine {
                 case .apple:
+                    // Skip Apple RAW for cameras it already failed on (e.g. GFX 50R on Monterey).
+                    let model = cameraModel(url)
+                    if let m = model, appleFailed.contains(m) {
+                        errors.append("Apple RAW cannot decode \(m).")
+                        continue
+                    }
                     if let image = try? decodeApple(url: url, draft: false) { return image }
+                    if let m = model { failLock.lock(); failedModels.insert(m); failLock.unlock() }
                     errors.append("Apple RAW could not decode this file.")
                 case .libraw:
                     do {

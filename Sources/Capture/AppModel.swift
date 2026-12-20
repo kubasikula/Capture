@@ -212,7 +212,7 @@ final class AppModel: ObservableObject {
     @Published var buildDone = 0
     @Published var buildTotal = 0
     private var buildGeneration = 0
-    private let buildQueue = DispatchQueue(label: "capture.build", qos: .background)
+    private let buildQueue = DispatchQueue(label: "capture.build", qos: .utility)
     private var enteredFullScreenForView = false
 
     init() {
