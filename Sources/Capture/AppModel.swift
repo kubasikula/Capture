@@ -414,7 +414,7 @@ final class AppModel: ObservableObject {
                     DispatchQueue.main.sync {
                         guard let self = self else { stop = true; return }
                         stop = self.buildGeneration != gen || self.rawEngine != engine
-                        busy = self.isLoading || !self.prefetching.isEmpty || self.isUpgrading || self.isLoadingDetail
+                        busy = self.isLoading || self.isUpgrading
                         skip = self.cache[url] != nil
                     }
                     if stop { return }
@@ -497,6 +497,7 @@ final class AppModel: ObservableObject {
         openStarted = Date()
         openTiming = "via background preparation"
         focusImage = nil
+        focusPoint = nil
         caStatus = ""
 
         if let cached = cache[url] {
@@ -870,7 +871,10 @@ final class AppModel: ObservableObject {
         focusWork?.cancel()
         let work = DispatchWorkItem { [weak self] in self?.renderFocus() }
         focusWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.15, execute: work)
+        // The first focus view of a photo needs the slow full-resolution decode:
+        // start it only once the pointer rests, not while just passing over the photo.
+        let ready = fullImage?.url != nil && fullImage?.url == loaded?.url
+        DispatchQueue.main.asyncAfter(deadline: .now() + (ready ? 0.15 : 0.8), execute: work)
     }
 
     func refreshFocus() { if focusActive { renderFocus() } }
