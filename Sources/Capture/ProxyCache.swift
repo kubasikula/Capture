@@ -2,6 +2,7 @@ import Foundation
 import CoreImage
 import CryptoKit
 import ImageIO
+import Compression
 
 /// Keeps the decoded preview of every photo on disk (like a catalog's previews),
 /// so a photo that was opened or pre-built once opens almost instantly.
@@ -82,6 +83,38 @@ enum ProxyCache {
         return nil
     }
 
+    // MARK: - Compression
+    // NSData.decompressed(using:) does not know the output size and, on macOS 12, grows its
+    // buffer step by step: measured 16 s for a 21 MB preview. The size is known here, so
+    // decode straight into a buffer of that size (same lzfse format, old previews stay valid).
+
+    static func lzfseDecode(_ packed: Data, size: Int) -> Data? {
+        var out = Data(count: size)
+        let n = out.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) -> Int in
+            packed.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int in
+                compression_decode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, size,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, packed.count,
+                                          nil, COMPRESSION_LZFSE)
+            }
+        }
+        return n == size ? out : nil
+    }
+
+    static func lzfseEncode(_ data: Data) -> Data? {
+        let cap = data.count + 4096
+        var out = Data(count: cap)
+        let n = out.withUnsafeMutableBytes { (dst: UnsafeMutableRawBufferPointer) -> Int in
+            data.withUnsafeBytes { (src: UnsafeRawBufferPointer) -> Int in
+                compression_encode_buffer(dst.bindMemory(to: UInt8.self).baseAddress!, cap,
+                                          src.bindMemory(to: UInt8.self).baseAddress!, data.count,
+                                          nil, COMPRESSION_LZFSE)
+            }
+        }
+        guard n > 0 else { return nil }
+        out.count = n
+        return out
+    }
+
     // MARK: - Read
 
     static func load(url: URL, preferred: RawEngine) -> LoadedImage? {
@@ -102,10 +135,9 @@ enum ProxyCache {
         step("index")
         guard let packed = try? Data(contentsOf: f.pixels) else { return nil }
         step(String(format: "read %.0f MB", Double(packed.count) / 1_048_576))
-        guard let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data else { return nil }
-        step("unpack")
         let w = meta.width, h = meta.height
-        guard w > 0, h > 0, raw.count == w * h * 6 else { return nil }
+        guard w > 0, h > 0, let raw = lzfseDecode(packed, size: w * h * 6) else { return nil }
+        step("unpack")
 
         // RGB half floats -> RGBA half floats (alpha = 1).
         var rgba = Data(count: w * h * 8)
@@ -159,7 +191,7 @@ enum ProxyCache {
                 }
             }
         }
-        guard let packed = try? (rgb as NSData).compressed(using: .lzfse) as Data else { return }
+        guard let packed = lzfseEncode(rgb) else { return }
         let meta = Meta(version: version, engine: image.engine, width: w, height: h,
                         pixelWidth: Double(image.pixelSize.width), pixelHeight: Double(image.pixelSize.height),
                         kelvin: image.context.asShotKelvin, tint: image.context.asShotTint,

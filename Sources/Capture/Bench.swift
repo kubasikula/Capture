@@ -124,6 +124,25 @@ enum Bench {
         } catch {
             lap("ImageLoader failed: \(error.localizedDescription)")
         }
+        // Previews saved by older versions (NSData lzfse) must decode with the new decoder.
+        var sample = Data(count: 26_000_000)
+        sample.withUnsafeMutableBytes { b in
+            let p = b.bindMemory(to: UInt16.self)
+            for i in 0..<p.count { p[i] = UInt16(truncatingIfNeeded: 0x3800 &+ (i % 2400) &* 3 &+ (i * 7919) % 97) }
+        }
+        if let old = try? (sample as NSData).compressed(using: .lzfse) as Data {
+            let t1 = Date()
+            let dec = ProxyCache.lzfseDecode(old, size: sample.count)
+            print(String(format: "%8.0f ms  new decoder on old-format preview (%d MB): %@", Date().timeIntervalSince(t1) * 1000,
+                         old.count / 1_048_576, dec == sample ? "identical" : "MISMATCH"))
+            let t2 = Date()
+            _ = try? (old as NSData).decompressed(using: .lzfse)
+            print(String(format: "%8.0f ms  old NSData decoder", Date().timeIntervalSince(t2) * 1000))
+            let t3 = Date()
+            let enc = ProxyCache.lzfseEncode(sample)
+            print(String(format: "%8.0f ms  new encoder, round trip: %@", Date().timeIntervalSince(t3) * 1000,
+                         enc.flatMap { ProxyCache.lzfseDecode($0, size: sample.count) } == sample ? "identical" : "MISMATCH"))
+        }
         contention(url)
         browsing(url)
         print("done")
