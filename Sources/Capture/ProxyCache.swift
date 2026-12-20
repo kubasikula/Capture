@@ -48,14 +48,31 @@ enum ProxyCache {
     }
 
     static func contains(_ url: URL, preferred: RawEngine) -> Bool {
-        guard let k = key(for: url, preferred: preferred) else { return false }
-        return FileManager.default.fileExists(atPath: files(k).pixels.path)
+        if let k = key(for: url, preferred: preferred), FileManager.default.fileExists(atPath: files(k).pixels.path) {
+            return true
+        }
+        return otherEntry(url, preferred: preferred) != nil
+    }
+
+    /// A preview saved under the other engine preference that was in fact decoded with
+    /// the preferred engine (e.g. GFX files, which Apple RAW cannot read, so LibRaw made them).
+    private static func otherEntry(_ url: URL, preferred: RawEngine) -> String? {
+        for other in RawEngine.allCases where other != preferred {
+            guard let k = key(for: url, preferred: other),
+                  let data = try? Data(contentsOf: files(k).meta),
+                  let meta = try? JSONDecoder().decode(Meta.self, from: data),
+                  meta.version == version, meta.engine == preferred.rawValue,
+                  FileManager.default.fileExists(atPath: files(k).pixels.path) else { continue }
+            return k
+        }
+        return nil
     }
 
     // MARK: - Read
 
     static func load(url: URL, preferred: RawEngine) -> LoadedImage? {
-        guard let k = key(for: url, preferred: preferred) else { return nil }
+        guard var k = key(for: url, preferred: preferred) else { return nil }
+        if !FileManager.default.fileExists(atPath: files(k).pixels.path), let o = otherEntry(url, preferred: preferred) { k = o }
         let f = files(k)
         guard let metaData = try? Data(contentsOf: f.meta),
               let meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version,

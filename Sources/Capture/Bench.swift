@@ -99,7 +99,54 @@ enum Bench {
         } catch {
             lap("ImageLoader failed: \(error.localizedDescription)")
         }
+        contention(url)
         print("done")
+    }
+
+    /// Like on a Mac where Apple RAW cannot read the camera (GFX 50R on Monterey):
+    /// LibRaw only, with background prefetch and preview building running at the same time.
+    private static func contention(_ url: URL) {
+        print("---- contention (LibRaw, like Monterey) ----")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("capbench-\(getpid())")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var copies: [URL] = []
+        for i in 0..<8 {
+            let c = dir.appendingPathComponent("copy\(i).\(url.pathExtension)")
+            try? FileManager.default.removeItem(at: c)
+            try? FileManager.default.copyItem(at: url, to: c)
+            copies.append(c)
+        }
+        let e: RawEngine = .libraw
+        func timed(_ label: String, _ body: () -> Void) {
+            let t = Date(); body()
+            print(String(format: "%8.0f ms  %@", Date().timeIntervalSince(t) * 1000, label)); fflush(stdout)
+        }
+        timed("user open, nothing else running") { _ = try? ImageLoader.load(url: copies[0], preferred: e, user: true) }
+
+        // Background work on two other photos, then the user opens a third.
+        let bg = DispatchQueue(label: "bench.bg", qos: .utility, attributes: .concurrent)
+        let group = DispatchGroup()
+        for c in [copies[1], copies[2]] {
+            bg.async(group: group) { _ = try? ImageLoader.load(url: c, preferred: e, storeNow: true) }
+        }
+        Thread.sleep(forTimeInterval: 0.3)
+        timed("user open while 2 background decodes run") { _ = try? ImageLoader.load(url: copies[3], preferred: e, user: true) }
+        group.wait()
+
+        // The user opens the very photo the background is decoding.
+        bg.async(group: group) { _ = try? ImageLoader.load(url: copies[4], preferred: e, storeNow: true) }
+        Thread.sleep(forTimeInterval: 0.3)
+        timed("user open of the photo being prepared in background") { _ = try? ImageLoader.load(url: copies[4], preferred: e, user: true) }
+        group.wait()
+
+        // Saved previews: right after the decodes above (one stored synchronously, one later).
+        Thread.sleep(forTimeInterval: 2)
+        timed("open from saved preview (LibRaw preference)") { _ = ProxyCache.load(url: copies[1], preferred: e) }
+        timed("open from saved preview stored under the other preference") {
+            _ = ProxyCache.load(url: copies[1], preferred: .apple)
+        }
+        timed("contains check x8") { for c in copies { _ = ProxyCache.contains(c, preferred: e) } }
+        try? FileManager.default.removeItem(at: dir)
     }
 
     private static func MTLCreateSystemDefaultDeviceName() -> String {

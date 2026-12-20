@@ -404,10 +404,16 @@ final class AppModel: ObservableObject {
             // Nearest to the current photo first.
             urls = urls.indices.sorted { abs($0 - i) < abs($1 - i) || (abs($0 - i) == abs($1 - i) && $0 > $1) }.map { urls[$0] }
         }
-        buildTotal = urls.count
+        buildTotal = 0
         buildDone = 0
         buildQueue.async { [weak self] in
-            for url in urls {
+            // Only photos without a saved preview need work; nothing to show if all are ready.
+            let todo = urls.filter { !ProxyCache.contains($0, preferred: engine) }
+            DispatchQueue.main.async {
+                guard let self = self, self.buildGeneration == gen else { return }
+                self.buildTotal = todo.count
+            }
+            for url in todo {
                 var skip = false
                 while true {
                     var stop = false, busy = false
@@ -536,7 +542,7 @@ final class AppModel: ObservableObject {
             let waited = Date().timeIntervalSince(self.openStartedAt(token))
             let t0 = Date()
             // Draft mode measured slower than normal decoding at preview size, so it is not used.
-            let result = Result { try ImageLoader.load(url: url, preferred: engine) }
+            let result = Result { try ImageLoader.load(url: url, preferred: engine, user: true) }
             let took = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
                 self.openTiming = String(format: "queue %.1f s, read/decode %.1f s", waited, took)

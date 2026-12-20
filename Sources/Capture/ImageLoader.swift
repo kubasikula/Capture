@@ -78,10 +78,42 @@ enum ImageLoader {
         if recent.count > 4 { recent.removeFirst() }
     }
 
-    static func load(url: URL, preferred: RawEngine, storeNow: Bool = false, draft: Bool = false) throws -> LoadedImage {
+    /// RAW decodes read 50–120 MB and use all cores, so they are rationed:
+    /// the photo the user opens always goes first; background work (prefetch, preview
+    /// building) runs one file at a time and only while the user is not waiting.
+    final class DecodeGate {
+        static let shared = DecodeGate()
+        private let cond = NSCondition()
+        private var running = 0, userWaiting = 0, userRunning = 0
+        func enter(user: Bool) {
+            cond.lock()
+            if user {
+                userWaiting += 1
+                while running >= 2 { cond.wait() }
+                userWaiting -= 1
+                userRunning += 1
+            } else {
+                while running >= 1 || userWaiting > 0 || userRunning > 0 { cond.wait() }
+            }
+            running += 1
+            cond.unlock()
+        }
+        func leave(user: Bool) {
+            cond.lock()
+            running -= 1
+            if user { userRunning -= 1 }
+            cond.broadcast()
+            cond.unlock()
+        }
+    }
+
+    static func load(url: URL, preferred: RawEngine, storeNow: Bool = false, draft: Bool = false,
+                     user: Bool = false) throws -> LoadedImage {
         let key = url.path + "|" + preferred.rawValue
         if let image = remembered(key) { return image }
         if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+        DecodeGate.shared.enter(user: user)
+        defer { DecodeGate.shared.leave(user: user) }
         let lock = fileLock(key)
         lock.lock()
         defer { lock.unlock() }
