@@ -1142,6 +1142,37 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Refine Mask: the selected layer's whole mask (painted, gradients, automatic) is fitted to
+    /// the edges in the photo and becomes one automatic mask that can still be painted on.
+    func refineMask(radius: Int) {
+        guard let loaded = loaded, let layer = selectedLayer, layer.hasMask else { return }
+        var s = settings
+        s.crop = .full
+        let proxy = loaded.proxy, lens = loaded.context.lens
+        let photo = selected, id = layer.id
+        autoMaskStatus = "Refining mask…"
+        renderQueue.async { [weak self] in
+            let t = Date()
+            let geo = Pipeline.rotatedAndStraightened(s, proxy, lens: lens)
+            let raw = Layers.rawMask(layer, size: AutoMask.analysisSize(geo))
+            let png = AutoMask.refine(mask: raw, photo: geo, radius: radius)
+            let secs = Date().timeIntervalSince(t)
+            DispatchQueue.main.async {
+                guard let self = self, self.selected == photo,
+                      let i = self.settings.layers.firstIndex(where: { $0.id == id }) else { return }
+                guard let png = png else { self.autoMaskStatus = "Could not refine the mask."; return }
+                var l = self.settings.layers[i]
+                l.aiMask = png
+                l.aiInvert = false
+                l.filled = false
+                l.strokes = []
+                l.gradients = []
+                self.settings.layers[i] = l
+                self.autoMaskStatus = String(format: "Mask refined in %.1f s.", secs)
+            }
+        }
+    }
+
     func deleteSpot(_ id: UUID?) {
         guard let id = id else { return }
         settings.spots.removeAll { $0.id == id }

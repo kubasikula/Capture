@@ -91,6 +91,14 @@ struct LayersSection: View {
                         if l.aiMask != nil {
                             Button("Remove Automatic Mask") { model.editLayer { $0.aiMask = nil } }
                         }
+                        if l.hasMask {
+                            Divider()
+                            Menu("Refine Mask") {
+                                Button("Fine Edges (hair)") { model.refineMask(radius: 4) }
+                                Button("Medium Edges") { model.refineMask(radius: 10) }
+                                Button("Wide Edges") { model.refineMask(radius: 20) }
+                            }
+                        }
                     }
                     .menuStyle(.borderlessButton)
                     .frame(width: 60)

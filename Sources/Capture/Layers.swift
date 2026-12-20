@@ -210,11 +210,9 @@ enum Layers {
         return img
     }
 
-    /// The layer's mask over `base` (the image as it is before this layer), opacity included.
-    static func mask(_ layer: Layer, _ s: EditSettings, base: CIImage, includeOpacity: Bool = true) -> CIImage? {
-        let e = base.extent
-        let (size, offset) = frame(s, base)
-        guard size.width >= 2, size.height >= 2 else { return nil }
+    /// The painted / gradient / automatic parts of a layer's mask in the uncropped frame of `size`
+    /// (origin bottom-left), before luma range, invert and opacity.
+    static func rawMask(_ layer: Layer, size: CGSize) -> CIImage {
         // In the uncropped frame, origin at bottom-left.
         var m = CIImage(color: CIColor(red: layer.filled ? 1 : 0, green: layer.filled ? 1 : 0, blue: layer.filled ? 1 : 0))
             .cropped(to: CGRect(origin: .zero, size: size))
@@ -233,6 +231,15 @@ enum Layers {
         if !layer.strokes.isEmpty, let painted = strokesImage(layer, size: size) {
             m = paint(painted, onto: m)
         }
+        return m
+    }
+
+    /// The layer's mask over `base` (the image as it is before this layer), opacity included.
+    static func mask(_ layer: Layer, _ s: EditSettings, base: CIImage, includeOpacity: Bool = true) -> CIImage? {
+        let e = base.extent
+        let (size, offset) = frame(s, base)
+        guard size.width >= 2, size.height >= 2 else { return nil }
+        var m = rawMask(layer, size: size)
         // Into the cropped photo's coordinates.
         m = m.transformed(by: CGAffineTransform(translationX: e.minX - offset.x, y: e.minY - offset.y))
             .cropped(to: e)
