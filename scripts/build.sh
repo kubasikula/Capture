@@ -55,6 +55,10 @@ for s in 16 32 128 256 512; do
 done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 cp "$ROOT/Support/LensProfiles.json" "$APP/Contents/Resources/LensProfiles.json"
+# Offline AI models for automatic masks (compiled for Core ML).
+for m in "$ROOT"/Models/*.mlpackage; do
+  [ -e "$m" ] && xcrun coremlcompiler compile "$m" "$APP/Contents/Resources/" > /dev/null
+done
 
 # Ad-hoc signature so macOS accepts the app after "Open" from the context menu.
 codesign --force --deep --sign - "$APP"

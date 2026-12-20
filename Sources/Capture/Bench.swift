@@ -1,5 +1,7 @@
 import Foundation
 import CoreImage
+import ImageIO
+import AppKit
 
 /// `Capture --bench <file>`: times every step of opening a photo and prints them.
 enum Bench {
@@ -181,9 +183,51 @@ enum Bench {
             print(String(format: "%8.0f ms  new encoder, round trip: %@", Date().timeIntervalSince(t3) * 1000,
                          enc.flatMap { ProxyCache.lzfseDecode($0, size: sample.count) } == sample ? "identical" : "MISMATCH"))
         }
+        masks(url)
         contention(url)
         browsing(url)
         print("done")
+    }
+
+    /// Automatic masks: time each and save them next to the sample for a look.
+    private static func masks(_ url: URL) {
+        print("---- automatic masks ----")
+        guard let img = try? ImageLoader.load(url: url, preferred: .apple) else { return }
+        let outDir = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("masks")
+        try? FileManager.default.createDirectory(at: outDir, withIntermediateDirectories: true)
+        if let cg = Renderer.shared.renderForDisplay(img.proxy.transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))) {
+            let rep = NSBitmapImageRep(cgImage: cg)
+            try? rep.representation(using: .jpeg, properties: [:])?.write(to: outDir.appendingPathComponent("photo.jpg"))
+            if let png = rep.representation(using: .png, properties: [:]) { print("  photo:"); ascii(png) }
+        }
+        for (label, kind, model) in [("people", AutoMask.Kind.people, ""), ("subject-u2netp", .subject, "SubjectU2NetP"),
+                                     ("subject-u2net", .subject, "SubjectU2Net")] {
+            if !model.isEmpty { AutoMask.subjectModelName = model; _ = AutoMask.model(model) }
+            let t = Date()
+            let png = AutoMask.compute(kind, image: img.proxy)
+            print(String(format: "%8.0f ms  %@ mask (%@)", Date().timeIntervalSince(t) * 1000, label,
+                         png.map { "\($0.count / 1024) KB" } ?? "failed"))
+            if let png = png { try? png.write(to: outDir.appendingPathComponent("\(label).png")) }
+            if let png = png { ascii(png) }
+            let t2 = Date()
+            _ = AutoMask.compute(kind, image: img.proxy)
+            print(String(format: "%8.0f ms  %@ mask again", Date().timeIntervalSince(t2) * 1000, label))
+        }
+    }
+
+    /// A rough picture of a gray image in the log (64 × 24 characters).
+    private static func ascii(_ data: Data) {
+        guard let src = CGImageSourceCreateWithData(data as CFData, nil),
+              let cg = CGImageSourceCreateImageAtIndex(src, 0, nil) else { return }
+        let w = 64, h = 24
+        var px = [UInt8](repeating: 0, count: w * h)
+        guard let c = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
+                                space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return }
+        c.draw(cg, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let ramp = Array(" .:-=+*#%@")
+        for y in 0..<h {
+            print("  |" + String((0..<w).map { ramp[Int(px[y * w + $0]) * (ramp.count - 1) / 255] }) + "|")
+        }
     }
 
     private static func residentMB() -> Int {
