@@ -112,16 +112,25 @@ enum ImageLoader {
         let key = url.path + "|" + preferred.rawValue
         if let image = remembered(key) { return image }
         if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
-        DecodeGate.shared.enter(user: user)
-        defer { DecodeGate.shared.leave(user: user) }
-        let lock = fileLock(key)
-        lock.lock()
-        defer { lock.unlock() }
-        // Someone else may have finished this photo while we waited.
-        if let image = remembered(key) { return image }
-        if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
-        let image = try loadUncached(url: url, preferred: preferred, storeNow: storeNow, draft: draft)
-        if !image.isDraft { remember(key, image) }
+        let image: LoadedImage
+        do {
+            DecodeGate.shared.enter(user: user)
+            defer { DecodeGate.shared.leave(user: user) }
+            let lock = fileLock(key)
+            lock.lock()
+            defer { lock.unlock() }
+            // Someone else may have finished this photo while we waited.
+            if let image = remembered(key) { return image }
+            if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
+            image = try loadUncached(url: url, preferred: preferred, storeNow: false, draft: draft)
+            if !image.isDraft { remember(key, image) }
+        }
+        // Saving the preview to disk happens after the photo is handed over, so anyone
+        // waiting for this photo (the user opening it) gets it without waiting for the save.
+        if !image.isDraft {
+            if storeNow { ProxyCache.store(image, preferred: preferred) }
+            else { cacheQueue.async { ProxyCache.store(image, preferred: preferred) } }
+        }
         return image
     }
 
@@ -130,13 +139,7 @@ enum ImageLoader {
             quick.isDraft = true
             return quick
         }
-        let image = try decode(url: url, preferred: preferred)
-        if storeNow {
-            ProxyCache.store(image, preferred: preferred)
-        } else {
-            cacheQueue.async { ProxyCache.store(image, preferred: preferred) }
-        }
-        return image
+        return try decode(url: url, preferred: preferred)
     }
 
     /// Full-resolution decoder for export and 100 % zoom, by engine name.
