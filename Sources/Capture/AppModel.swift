@@ -520,6 +520,9 @@ final class AppModel: ObservableObject {
         fullImage = nil
         loadToken += 1
         let token = loadToken
+        setLiveToken(token)
+        // A full-resolution decode for the previous photo (Focus, 100 %) is no longer needed.
+        LibRawDecoder.cancelFullDecodes()
         // Show this photo's adjustments right away, before its preview has finished loading.
         undoStack.removeAll()
         redoStack.removeAll()
@@ -571,10 +574,19 @@ final class AppModel: ObservableObject {
             let waited = Date().timeIntervalSince(self.openStartedAt(token))
             let t0 = Date()
             // Draft mode measured slower than normal decoding at preview size, so it is not used.
-            let result = Result { try ImageLoader.load(url: url, preferred: engine, user: true) }
+            // Photos the user skipped past (arrow keys) stop decoding instead of holding up the next one.
+            let result = Result { try ImageLoader.load(url: url, preferred: engine, user: true,
+                                                       cancel: { [weak self] in self?.isStale(token) ?? true }) }
             let took = Date().timeIntervalSince(t0)
             DispatchQueue.main.async {
-                self.openTiming = String(format: "queue %.1f s, read/decode %.1f s", waited, took)
+                guard token == self.loadToken else {
+                    if case .success(let image) = result, !image.isDraft { self.store(image) }
+                    return
+                }
+                let detail = (try? result.get())?.timing ?? ""
+                self.openTiming = String(format: "queue %.1f s, load %.1f s", waited, took)
+                    + (detail.isEmpty ? "" : "\n" + detail)
+                    + (self.isLoadingDetail ? "\nfull-resolution decode was running" : "")
                 if case .success(let image) = result, !image.isDraft { self.store(image) }
                 guard token == self.loadToken else { return }
                 self.isLoading = false
@@ -589,6 +601,12 @@ final class AppModel: ObservableObject {
             }
         }
     }
+
+    private let liveLock = NSLock()
+    private var liveToken = 0
+    private func setLiveToken(_ t: Int) { liveLock.lock(); liveToken = t; liveLock.unlock() }
+    /// Thread-safe: has the user moved on from the photo opened with `token`?
+    private func isStale(_ t: Int) -> Bool { liveLock.lock(); defer { liveLock.unlock() }; return liveToken != t }
 
     private func isCurrentLoad(_ token: Int) -> Bool {
         var current = 0
@@ -934,7 +952,7 @@ final class AppModel: ObservableObject {
             var full = cachedFull
             if full == nil {
                 DispatchQueue.main.async { self.isLoadingDetail = true }
-                full = try? loaded.makeFull()
+                full = try? LibRawDecoder.cancellableFull { try loaded.makeFull() }
                 DispatchQueue.main.async {
                     self.isLoadingDetail = false
                     if let f = full { self.fullImage = (loaded.url, f) }
@@ -1127,7 +1145,7 @@ final class AppModel: ObservableObject {
                     full = f.image
                 } else {
                     DispatchQueue.main.async { self.isLoadingDetail = true }
-                    guard let f = try? loaded.makeFull() else {
+                    guard let f = try? LibRawDecoder.cancellableFull({ try loaded.makeFull() }) else {
                         DispatchQueue.main.async { self.isLoadingDetail = false }
                         return
                     }

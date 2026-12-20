@@ -14,6 +14,28 @@ enum LibRawDecoder {
         }
     }
 
+    /// Asked by LibRaw during decoding; returning true stops the decode.
+    final class CancelCheck {
+        let shouldCancel: () -> Bool
+        init(_ f: @escaping () -> Bool) { shouldCancel = f }
+    }
+
+    // Full-resolution decodes for the Focus loupe and 100 % zoom are stopped when the user
+    // moves to another photo: `fullGeneration` changes and the running decode gives up.
+    private static let genLock = NSLock()
+    private static var fullGeneration = 0
+    static func cancelFullDecodes() { genLock.lock(); fullGeneration += 1; genLock.unlock() }
+    static var currentFullGeneration: Int { genLock.lock(); defer { genLock.unlock() }; return fullGeneration }
+    private static let cancellableKey = "capture.cancellableFull"
+
+    /// Runs `body`; a LibRaw full decode inside it stops if the user switches photos.
+    static func cancellableFull<T>(_ body: () throws -> T) rethrows -> T {
+        let d = Thread.current.threadDictionary
+        d[cancellableKey] = currentFullGeneration
+        defer { d.removeObject(forKey: cancellableKey) }
+        return try body()
+    }
+
     // The thread-safe LibRaw build allows parallel decodes; a few at a time keeps memory in check.
     private static let slots = DispatchSemaphore(value: 3)
     /// Set by the benchmark to time each LibRaw step.
@@ -22,12 +44,27 @@ enum LibRawDecoder {
     /// Decodes a RAW file. With `preview` it trades quality for speed:
     /// half resolution for Bayer sensors, single-pass demosaic for X-Trans.
     /// Returns the image and the full sensor size.
-    static func decode(url: URL, preview: Bool, proxyMaxSide: Int? = nil) throws -> (CIImage, CGSize) {
+    static func decode(url: URL, preview: Bool, proxyMaxSide: Int? = nil,
+                       cancel: (() -> Bool)? = nil) throws -> (CIImage, CGSize) {
+        var check = cancel
+        if check == nil, let gen = Thread.current.threadDictionary[cancellableKey] as? Int {
+            check = { currentFullGeneration != gen }
+        }
+        if check?() == true { throw DecodeError.failed("Cancelled") }
         slots.wait()
         defer { slots.signal() }
+        if check?() == true { throw DecodeError.failed("Cancelled") }
 
         guard let raw = libraw_init(0) else { throw DecodeError.failed("LibRaw could not start.") }
         defer { libraw_close(raw) }
+        let box = check.map { CancelCheck($0) }
+        if let box = box {
+            libraw_set_progress_handler(raw, { data, _, _, _ in
+                guard let data = data else { return 0 }
+                return Unmanaged<CancelCheck>.fromOpaque(data).takeUnretainedValue().shouldCancel() ? 1 : 0
+            }, Unmanaged.passUnretained(box).toOpaque())
+        }
+        defer { withExtendedLifetime(box) {} }
 
         trace?("libraw init")
         var rc = libraw_open_file(raw, url.path)
@@ -60,6 +97,8 @@ enum LibRawDecoder {
             throw DecodeError.failed(message(err))
         }
         defer { libraw_dcraw_clear_mem(processed) }
+        // The output is a separate copy: free LibRaw's own buffers (hundreds of MB at full size) now.
+        libraw_recycle(raw)
         trace?("libraw make_mem_image")
 
         let width = Int(processed.pointee.width)

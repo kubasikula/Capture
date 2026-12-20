@@ -11,9 +11,11 @@ enum RawEngine: String, CaseIterable, Identifiable {
 
 enum LoadError: LocalizedError {
     case unreadable(String)
+    case cancelled
     var errorDescription: String? {
         switch self {
         case .unreadable(let why): return why
+        case .cancelled: return "Cancelled."
         }
     }
 }
@@ -30,6 +32,8 @@ struct LoadedImage {
     var fromCache = false
     /// Decoded quickly at lower quality; a full-quality preview follows.
     var isDraft = false
+    /// Where the time went while loading (shown in Settings).
+    var timing = ""
 }
 
 enum ImageLoader {
@@ -108,21 +112,36 @@ enum ImageLoader {
     }
 
     static func load(url: URL, preferred: RawEngine, storeNow: Bool = false, draft: Bool = false,
-                     user: Bool = false) throws -> LoadedImage {
+                     user: Bool = false, cancel: (() -> Bool)? = nil) throws -> LoadedImage {
         let key = url.path + "|" + preferred.rawValue
-        if let image = remembered(key) { return image }
-        if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
-        let image: LoadedImage
+        let t0 = Date()
+        func secs(_ a: Date, _ b: Date = Date()) -> String { String(format: "%.2f s", b.timeIntervalSince(a)) }
+        if var image = remembered(key) { image.timing = "in memory"; return image }
+        if var cached = ProxyCache.load(url: url, preferred: preferred) {
+            cached.timing = "disk preview read " + secs(t0)
+            return cached
+        }
+        let t1 = Date()
+        var image: LoadedImage
+        var waits = ""
         do {
             DecodeGate.shared.enter(user: user)
             defer { DecodeGate.shared.leave(user: user) }
+            let t2 = Date()
             let lock = fileLock(key)
             lock.lock()
             defer { lock.unlock() }
+            let t3 = Date()
+            waits = "waited for other decodes " + secs(t1, t2) + ", for this photo " + secs(t2, t3)
             // Someone else may have finished this photo while we waited.
-            if let image = remembered(key) { return image }
-            if let cached = ProxyCache.load(url: url, preferred: preferred) { return cached }
-            image = try loadUncached(url: url, preferred: preferred, storeNow: false, draft: draft)
+            if var image = remembered(key) { image.timing = waits + ", then in memory"; return image }
+            if var cached = ProxyCache.load(url: url, preferred: preferred) {
+                cached.timing = waits + ", then disk preview read " + secs(t3)
+                return cached
+            }
+            if cancel?() == true { throw LoadError.cancelled }
+            image = try loadUncached(url: url, preferred: preferred, storeNow: false, draft: draft, cancel: cancel)
+            image.timing = waits + ", decode " + secs(t3)
             if !image.isDraft { remember(key, image) }
         }
         // Saving the preview to disk happens after the photo is handed over, so anyone
@@ -134,12 +153,13 @@ enum ImageLoader {
         return image
     }
 
-    private static func loadUncached(url: URL, preferred: RawEngine, storeNow: Bool, draft: Bool) throws -> LoadedImage {
+    private static func loadUncached(url: URL, preferred: RawEngine, storeNow: Bool, draft: Bool,
+                                     cancel: (() -> Bool)? = nil) throws -> LoadedImage {
         if draft, preferred == .apple, isRaw(url), var quick = try? decodeApple(url: url, draft: true) {
             quick.isDraft = true
             return quick
         }
-        return try decode(url: url, preferred: preferred)
+        return try decode(url: url, preferred: preferred, cancel: cancel)
     }
 
     /// Full-resolution decoder for export and 100 % zoom, by engine name.
@@ -176,7 +196,7 @@ enum ImageLoader {
         return model
     }
 
-    private static func decode(url: URL, preferred: RawEngine) throws -> LoadedImage {
+    private static func decode(url: URL, preferred: RawEngine, cancel: (() -> Bool)? = nil) throws -> LoadedImage {
         let maxSide = proxyMaxSide
         var errors: [String] = []
 
@@ -197,7 +217,7 @@ enum ImageLoader {
                 case .libraw:
                     do {
                         let (preview, native) = try LibRawDecoder.decode(url: url, preview: true,
-                                                                         proxyMaxSide: Int(maxSide))
+                                                                         proxyMaxSide: Int(maxSide), cancel: cancel)
                         let proxy = toOrigin(preview)
                         let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy),
                                                 fullLongSide: Double(max(native.width, native.height)))
@@ -206,6 +226,7 @@ enum ImageLoader {
                             toOrigin(try LibRawDecoder.decode(url: url, preview: false).0)
                         }
                     } catch {
+                        if cancel?() == true { throw LoadError.cancelled }
                         errors.append("LibRaw: \(error.localizedDescription)")
                     }
                 }

@@ -125,7 +125,75 @@ enum Bench {
             lap("ImageLoader failed: \(error.localizedDescription)")
         }
         contention(url)
+        browsing(url)
         print("done")
+    }
+
+    private static func residentMB() -> Int {
+        var info = mach_task_basic_info()
+        var count = mach_msg_type_number_t(MemoryLayout<mach_task_basic_info>.size / MemoryLayout<natural_t>.size)
+        let kr = withUnsafeMutablePointer(to: &info) {
+            $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+                task_info(mach_task_self_, task_flavor_t(MACH_TASK_BASIC_INFO), $0, &count)
+            }
+        }
+        return kr == KERN_SUCCESS ? Int(info.resident_size / 1_048_576) : -1
+    }
+
+    /// The user's case: a folder of GFX files, Details tab open (Focus loupe decodes full
+    /// resolution), the preview builder working, and the user pressing the arrow key every 1.5 s.
+    private static func browsing(_ url: URL) {
+        print("---- browsing with Focus + builder (LibRaw) ----")
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("capbrowse-\(getpid())")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        var copies: [URL] = []
+        for i in 0..<12 {
+            let c = dir.appendingPathComponent("b\(i).\(url.pathExtension)")
+            try? FileManager.default.removeItem(at: c)
+            try? FileManager.default.copyItem(at: url, to: c)
+            copies.append(c)
+        }
+        let e: RawEngine = .libraw
+        print("memory before: \(residentMB()) MB")
+        let t = Date()
+        let full = try? LibRawDecoder.decode(url: url, preview: false)
+        print(String(format: "%8.0f ms  full-resolution decode alone (%@), memory %d MB",
+                     Date().timeIntervalSince(t) * 1000, full.map { "\(Int($0.0.extent.width))x\(Int($0.0.extent.height))" } ?? "failed", residentMB()))
+
+        // Builder: from the far end of the folder, one by one.
+        let builder = Thread {
+            for c in copies.reversed() { autoreleasepool { _ = try? ImageLoader.load(url: c, preferred: e, storeNow: true) } }
+        }
+        builder.start()
+
+        let detail = DispatchQueue(label: "bench.detail", qos: .userInitiated)
+        var live = 0
+        let liveLock = NSLock()
+        for i in 0..<6 {
+            liveLock.lock(); live = i; liveLock.unlock()
+            LibRawDecoder.cancelFullDecodes()
+            let t0 = Date()
+            let token = i
+            let img = try? ImageLoader.load(url: copies[i], preferred: e, user: true, cancel: {
+                liveLock.lock(); defer { liveLock.unlock() }; return live != token
+            })
+            print(String(format: "%8.0f ms  open photo %d: %@", Date().timeIntervalSince(t0) * 1000, i, img?.timing ?? "failed"))
+            fflush(stdout)
+            // Focus loupe starts a full-resolution decode once the pointer rests.
+            let c = copies[i]
+            detail.async {
+                let ft = Date()
+                let ok = (try? LibRawDecoder.cancellableFull { try LibRawDecoder.decode(url: c, preview: false) }) != nil
+                print(String(format: "          (full decode of photo %d %@ after %.1f s, memory %d MB)", i,
+                             ok ? "finished" : "cancelled", Date().timeIntervalSince(ft), residentMB()))
+                fflush(stdout)
+            }
+            Thread.sleep(forTimeInterval: 1.5)
+        }
+        LibRawDecoder.cancelFullDecodes()
+        detail.sync {}
+        print("memory after: \(residentMB()) MB")
+        try? FileManager.default.removeItem(at: dir)
     }
 
     /// Like on a Mac where Apple RAW cannot read the camera (GFX 50R on Monterey):
