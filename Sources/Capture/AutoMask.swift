@@ -1,6 +1,7 @@
 import Foundation
 import CoreImage
 import Vision
+import CoreML
 import ImageIO
 import UniformTypeIdentifiers
 
@@ -23,7 +24,7 @@ enum AutoMask {
         let mask: CIImage?
         switch kind {
         case .people: mask = people(cg)
-        case .subject, .background: mask = subject(cg)
+        case .subject, .background: mask = subjectML(cg, model: subjectModelName) ?? subject(cg)
         }
         guard let m = mask else { return nil }
         // To the analysis size, gray, as PNG.
@@ -36,6 +37,60 @@ enum AutoMask {
         CGImageDestinationAddImage(dest, out, nil)
         guard CGImageDestinationFinalize(dest) else { return nil }
         return data as Data
+    }
+
+    /// The bundled offline model used for Subject / Background.
+    static var subjectModelName = "SubjectU2Net"
+    private static var models: [String: MLModel] = [:]
+    private static let modelLock = NSLock()
+
+    static func model(_ name: String) -> MLModel? {
+        modelLock.lock(); defer { modelLock.unlock() }
+        if let m = models[name] { return m }
+        guard let url = Bundle.main.url(forResource: name, withExtension: "mlmodelc") else { return nil }
+        let cfg = MLModelConfiguration()
+        cfg.computeUnits = .all
+        guard let m = try? MLModel(contentsOf: url, configuration: cfg) else { return nil }
+        models[name] = m
+        return m
+    }
+
+    /// Salient object (U²-Net): 320 × 320 input, normalized like the original training.
+    static func subjectML(_ cg: CGImage, model name: String) -> CIImage? {
+        guard let model = model(name) else { return nil }
+        let n = 320
+        var rgba = [UInt8](repeating: 0, count: n * n * 4)
+        guard let ctx = CGContext(data: &rgba, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                  space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return nil }
+        ctx.interpolationQuality = .high
+        ctx.draw(cg, in: CGRect(x: 0, y: 0, width: n, height: n))
+        guard let input = try? MLMultiArray(shape: [1, 3, NSNumber(value: n), NSNumber(value: n)], dataType: .float32) else { return nil }
+        let mean: [Float] = [0.485, 0.456, 0.406], std: [Float] = [0.229, 0.224, 0.225]
+        var maxV: Float = 1
+        for i in 0..<(n * n) { for c in 0..<3 { maxV = max(maxV, Float(rgba[i * 4 + c])) } }
+        let ptr = input.dataPointer.bindMemory(to: Float.self, capacity: 3 * n * n)
+        for c in 0..<3 {
+            for i in 0..<(n * n) {
+                ptr[c * n * n + i] = (Float(rgba[i * 4 + c]) / maxV - mean[c]) / std[c]
+            }
+        }
+        guard let fp = try? MLDictionaryFeatureProvider(dictionary: ["input": MLFeatureValue(multiArray: input)]),
+              let out = try? model.prediction(from: fp),
+              let m = out.featureValue(for: "mask")?.multiArrayValue else { return nil }
+        // To 0...255 gray, stretched between the darkest and brightest value.
+        let count = n * n
+        var vals = [Float](repeating: 0, count: count)
+        for i in 0..<count { vals[i] = m[i].floatValue }
+        let lo = vals.min() ?? 0, hi = max((vals.max() ?? 1), lo + 1e-6)
+        var bytes = [UInt8](repeating: 0, count: count)
+        for i in 0..<count { bytes[i] = UInt8(max(0, min(255, (vals[i] - lo) / (hi - lo) * 255))) }
+        guard let provider = CGDataProvider(data: Data(bytes) as CFData),
+              let g = CGImage(width: n, height: n, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: n,
+                              space: gray, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.none.rawValue),
+                              provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+        else { return nil }
+        return CIImage(cgImage: g, options: [.colorSpace: NSNull()])
     }
 
     /// People, with Apple's person segmentation (macOS 12+).
