@@ -175,6 +175,8 @@ final class AppModel: ObservableObject {
     @Published var isUpgrading = false
     @Published var caStatus = ""
     private var openStarted = Date()
+    /// The photo whose adjustments `settings` holds.
+    private var settingsURL: URL?
     private var openTiming = ""
     private func openStartedAt(_ token: Int) -> Date {
         var d = Date()
@@ -456,6 +458,14 @@ final class AppModel: ObservableObject {
         fullImage = nil
         loadToken += 1
         let token = loadToken
+        // Show this photo's adjustments right away, before its preview has finished loading.
+        undoStack.removeAll()
+        redoStack.removeAll()
+        suppressHistory = true
+        settings = EditStore.load(for: url) ?? EditSettings()
+        suppressHistory = false
+        settingsURL = url
+        saveWork?.cancel()
         openStarted = Date()
         openTiming = "via background preparation"
         focusImage = nil
@@ -530,12 +540,16 @@ final class AppModel: ObservableObject {
         engineName = image.engine
         pixelSize = image.pixelSize
         shotInfo = info
-        undoStack.removeAll()
-        redoStack.removeAll()
-        suppressHistory = true
-        settings = EditStore.load(for: image.url) ?? EditSettings()
-        suppressHistory = false
-        saveWork?.cancel()
+        if settingsURL != image.url {
+            undoStack.removeAll()
+            redoStack.removeAll()
+            suppressHistory = true
+            settings = EditStore.load(for: image.url) ?? EditSettings()
+            suppressHistory = false
+            settingsURL = image.url
+            saveWork?.cancel()
+        }
+        // Otherwise keep the settings shown since open(), including edits made while loading.
         scheduleRender()
     }
 
@@ -718,7 +732,7 @@ final class AppModel: ObservableObject {
     // MARK: - Saving edits
 
     private func scheduleSave() {
-        guard let url = selected, loaded != nil else { return }
+        guard let url = selected, settingsURL == url else { return }
         saveWork?.cancel()
         let s = settings
         let work = DispatchWorkItem { EditStore.save(s, for: url) }
@@ -730,7 +744,7 @@ final class AppModel: ObservableObject {
         guard let work = saveWork else { return }
         work.cancel()
         saveWork = nil
-        if let url = selected, loaded != nil { EditStore.save(settings, for: url) }
+        if let url = selected, settingsURL == url { EditStore.save(settings, for: url) }
     }
 
     // MARK: - Rendering

@@ -94,7 +94,7 @@ struct AdjustmentsPanel: View {
                 .padding(10)
                 .coordinateSpace(name: "sections")
                 .onPreferenceChange(SectionFramesKey.self) { sectionFrames = $0 }
-                .disabled(!model.hasImage)
+                .disabled(model.selected == nil)
             }
         }
         .background(Color(white: 0.14))
