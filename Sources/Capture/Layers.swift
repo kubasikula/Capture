@@ -24,6 +24,25 @@ struct MaskGradient: Codable, Equatable, Hashable, Identifiable {
     var x0: Double, y0: Double, x1: Double, y1: Double
     var feather: Double = 50
     var invert = false
+    /// Radial only: (x1, y1) is a corner of the ellipse's bounding box instead of a point on a circle.
+    var ellipse = false
+
+    init(id: UUID = UUID(), kind: MaskGradientKind, x0: Double, y0: Double, x1: Double, y1: Double,
+         feather: Double = 50, invert: Bool = false, ellipse: Bool = false) {
+        self.id = id; self.kind = kind; self.x0 = x0; self.y0 = y0; self.x1 = x1; self.y1 = y1
+        self.feather = feather; self.invert = invert; self.ellipse = ellipse
+    }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        id = (try? c.decode(UUID.self, forKey: .id)) ?? UUID()
+        kind = (try? c.decode(MaskGradientKind.self, forKey: .kind)) ?? .linear
+        x0 = try c.decode(Double.self, forKey: .x0); y0 = try c.decode(Double.self, forKey: .y0)
+        x1 = try c.decode(Double.self, forKey: .x1); y1 = try c.decode(Double.self, forKey: .y1)
+        feather = (try? c.decode(Double.self, forKey: .feather)) ?? 50
+        invert = (try? c.decode(Bool.self, forKey: .invert)) ?? false
+        ellipse = (try? c.decode(Bool.self, forKey: .ellipse)) ?? false
+    }
 }
 
 /// Limits the mask to a range of brightness (0...100), with soft edges.
@@ -236,12 +255,18 @@ enum Layers {
                 "inputColor0": g.invert ? off : on, "inputColor1": g.invert ? on : off,
             ])?.outputImage?.cropped(to: rect)
         case .radial:
-            let r = max(1, hypot(p1.x - p0.x, p1.y - p0.y))
-            let inner = r * CGFloat(1 - min(0.98, g.feather / 100))
+            // A circle of radius 1000 around the origin, stretched into the ellipse.
+            let rx = g.ellipse ? max(1, abs(p1.x - p0.x)) : max(1, hypot(p1.x - p0.x, p1.y - p0.y))
+            let ry = g.ellipse ? max(1, abs(p1.y - p0.y)) : rx
+            let unit: CGFloat = 1000
+            let inner = unit * CGFloat(1 - min(0.98, g.feather / 100))
             return CIFilter(name: "CIRadialGradient", parameters: [
-                "inputCenter": CIVector(cgPoint: p0), "inputRadius0": inner, "inputRadius1": r,
+                "inputCenter": CIVector(x: 0, y: 0), "inputRadius0": inner, "inputRadius1": unit,
                 "inputColor0": g.invert ? off : on, "inputColor1": g.invert ? on : off,
-            ])?.outputImage?.cropped(to: rect)
+            ])?.outputImage?
+                .transformed(by: CGAffineTransform(scaleX: rx / unit, y: ry / unit)
+                    .concatenating(CGAffineTransform(translationX: p0.x, y: p0.y)))
+                .cropped(to: rect)
         }
     }
 

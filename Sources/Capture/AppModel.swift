@@ -204,6 +204,8 @@ final class AppModel: ObservableObject {
     /// The layer being edited; nil = Background (the normal adjustments).
     @Published var selectedLayerID: UUID? { didSet { if selectedLayerID != oldValue { scheduleRender() } } }
     @Published var showMask = false { didSet { scheduleRender() } }
+    /// True while the user is painting or dragging a gradient: the mask shows in red only then.
+    @Published var maskDrawing = false { didSet { if maskDrawing != oldValue { scheduleRender() } } }
     @Published var brushRadius: Double = 0.04
     @Published var brushHardness: Double = 50
     @Published var brushFlow: Double = 100
@@ -858,7 +860,7 @@ final class AppModel: ObservableObject {
         let needsBefore = compareMode != .after && !cropMode
         let warn = exposureWarning
         let rangeView = viewedRange
-        let maskLayer = (showMask || pickMode.isMaskTool) ? selectedLayer : nil
+        let maskLayer = (showMask || maskDrawing) ? selectedLayer : nil
         if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
@@ -1067,15 +1069,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func continueStroke(to p: CGPoint) {
+    func continueStroke(to points: [CGPoint]) {
+        guard !points.isEmpty else { return }
         editLayer { l in
             guard var st = l.strokes.popLast() else { return }
-            let n = st.points.count
-            if n >= 2 {
-                let dx = Double(p.x) - st.points[n - 2], dy = Double(p.y) - st.points[n - 1]
-                if (dx * dx + dy * dy).squareRoot() < st.radius * 0.15 { l.strokes.append(st); return }
+            for p in points {
+                let n = st.points.count
+                if n >= 2 {
+                    let dx = Double(p.x) - st.points[n - 2], dy = Double(p.y) - st.points[n - 1]
+                    if (dx * dx + dy * dy).squareRoot() < st.radius * 0.1 { continue }
+                }
+                st.points += [Double(p.x), Double(p.y)]
             }
-            st.points += [Double(p.x), Double(p.y)]
             l.strokes.append(st)
         }
     }
@@ -1084,10 +1089,14 @@ final class AppModel: ObservableObject {
         let kind: MaskGradientKind = pickMode == .maskRadial ? .radial : .linear
         var newID = id ?? UUID()
         editLayer { l in
+            // Radial: an ellipse by default, a circle while Shift is held.
+            let ellipse = kind == .radial && !NSEvent.modifierFlags.contains(.shift)
             if let id = id, let i = l.gradients.firstIndex(where: { $0.id == id }) {
                 l.gradients[i].x1 = Double(b.x); l.gradients[i].y1 = Double(b.y)
+                if l.gradients[i].kind == .radial { l.gradients[i].ellipse = ellipse }
             } else {
-                let g = MaskGradient(id: newID, kind: kind, x0: Double(a.x), y0: Double(a.y), x1: Double(b.x), y1: Double(b.y))
+                let g = MaskGradient(id: newID, kind: kind, x0: Double(a.x), y0: Double(a.y), x1: Double(b.x), y1: Double(b.y),
+                                     ellipse: ellipse)
                 newID = g.id
                 l.gradients.append(g)
             }

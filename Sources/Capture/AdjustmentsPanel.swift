@@ -120,9 +120,9 @@ struct AdjustmentsPanel: View {
 
     static let defaultOrder: [AdjustPage: [String]] = [
         .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
-        .color: ["base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
+        .color: ["layers", "base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
         .exposure: ["layers", "exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
-        .details: ["navigator", "focus", "sharpening", "noise", "grain", "spots", "moire", "settings"],
+        .details: ["navigator", "focus", "layers", "sharpening", "noise", "grain", "spots", "moire", "settings"],
     ]
 
     @ViewBuilder private func section(_ id: String) -> some View {

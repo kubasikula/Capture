@@ -153,6 +153,11 @@ struct MaskOverlay: View {
     @State private var hover: CGPoint?
     @State private var dragging = false
     @State private var gradientID: UUID?
+    /// The stroke being painted, in view points, drawn at once for smooth feedback;
+    /// it is handed to the photo a few times a second (and fully on release).
+    @State private var live: [CGPoint] = []
+    @State private var pending: [CGPoint] = []
+    @State private var lastCommit = Date.distantPast
 
     private var crop: NormalizedRect { model.cropMode ? .full : model.settings.crop }
 
@@ -181,6 +186,17 @@ struct MaskOverlay: View {
             if let layer = model.selectedLayer {
                 ForEach(layer.gradients) { g in guide(g) }
             }
+            if isBrush, live.count > 0 {
+                let r = viewRadius(model.brushRadius)
+                Path { p in
+                    p.move(to: live[0])
+                    for q in live.dropFirst() { p.addLine(to: q) }
+                    if live.count == 1 { p.addLine(to: CGPoint(x: live[0].x + 0.1, y: live[0].y)) }
+                }
+                .stroke(model.pickMode == .maskErase ? Color.white.opacity(0.35) : Color.red.opacity(0.4),
+                        style: StrokeStyle(lineWidth: r * 2, lineCap: .round, lineJoin: .round))
+                .allowsHitTesting(false)
+            }
             if isBrush, let h = hover {
                 let r = viewRadius(model.brushRadius)
                 Circle()
@@ -203,8 +219,22 @@ struct MaskOverlay: View {
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
                     let p = uncropped(v.location)
+                    if !dragging { model.maskDrawing = true }
                     if isBrush {
-                        if !dragging { model.beginStroke(at: p) } else { model.continueStroke(to: p) }
+                        if !dragging {
+                            model.beginStroke(at: p)
+                            live = [v.location]
+                            pending = []
+                            lastCommit = Date()
+                        } else {
+                            live.append(v.location)
+                            pending.append(p)
+                            if Date().timeIntervalSince(lastCommit) > 0.12 {
+                                model.continueStroke(to: pending)
+                                pending = []
+                                lastCommit = Date()
+                            }
+                        }
                     } else {
                         let a = uncropped(v.startLocation)
                         gradientID = model.setGradient(from: a, to: p, id: dragging ? gradientID : nil)
@@ -213,8 +243,12 @@ struct MaskOverlay: View {
                     hover = v.location
                 }
                 .onEnded { _ in
+                    if isBrush { model.continueStroke(to: pending) }
+                    pending = []
+                    live = []
                     dragging = false
                     gradientID = nil
+                    model.maskDrawing = false
                 }
         )
     }
@@ -224,7 +258,7 @@ struct MaskOverlay: View {
         case .maskBrush: return "Paint where the layer applies · M shows the mask · Esc to stop"
         case .maskErase: return "Paint to erase the mask · Esc to stop"
         case .maskLinear: return "Drag from full effect to none · Esc to stop"
-        case .maskRadial: return "Drag from the center outward · Esc to stop"
+        case .maskRadial: return "Drag from the center outward (ellipse; ⇧ for a circle) · Esc to stop"
         default: return ""
         }
     }
@@ -245,12 +279,13 @@ struct MaskOverlay: View {
             .clipped()
             .allowsHitTesting(false)
         case .radial:
-            let r = hypot(b.x - a.x, b.y - a.y)
-            let inner = r * CGFloat(1 - min(0.98, g.feather / 100))
-            Circle().stroke(Color.white.opacity(0.8), lineWidth: 1)
-                .frame(width: r * 2, height: r * 2).position(a).allowsHitTesting(false)
-            Circle().stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
-                .frame(width: inner * 2, height: inner * 2).position(a).allowsHitTesting(false)
+            let rx = g.ellipse ? abs(b.x - a.x) : hypot(b.x - a.x, b.y - a.y)
+            let ry = g.ellipse ? abs(b.y - a.y) : rx
+            let k = CGFloat(1 - min(0.98, g.feather / 100))
+            Ellipse().stroke(Color.white.opacity(0.8), lineWidth: 1)
+                .frame(width: rx * 2, height: ry * 2).position(a).allowsHitTesting(false)
+            Ellipse().stroke(Color.white.opacity(0.5), style: StrokeStyle(lineWidth: 1, dash: [4, 4]))
+                .frame(width: rx * 2 * k, height: ry * 2 * k).position(a).allowsHitTesting(false)
         }
     }
 }
