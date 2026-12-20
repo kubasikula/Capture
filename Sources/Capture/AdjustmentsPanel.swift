@@ -116,13 +116,13 @@ struct AdjustmentsPanel: View {
     // MARK: - Pages (sections can be reordered by dragging their title)
 
     /// Sections that always edit the Background, also while a layer is selected.
-    static let backgroundOnly: Set<String> = ["base", "spots", "navigator", "focus", "settings", "layers"]
+    static let backgroundOnly: Set<String> = ["base", "spots", "navigator", "focus", "settings", "layers", "portrait"]
 
     static let defaultOrder: [AdjustPage: [String]] = [
         .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
         .color: ["layers", "base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
         .exposure: ["layers", "exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
-        .details: ["navigator", "focus", "layers", "sharpening", "noise", "grain", "spots", "moire", "settings"],
+        .details: ["navigator", "focus", "layers", "sharpening", "noise", "grain", "spots", "portrait", "moire", "settings"],
     ]
 
     @ViewBuilder private func section(_ id: String) -> some View {
@@ -148,6 +148,7 @@ struct AdjustmentsPanel: View {
         case "spots": SpotRemovalSection()
         case "layers": LayersSection()
         case "moire": MoireSection()
+        case "portrait": PortraitSection()
         case "lensCorrection": LensCorrectionSection()
         case "purple": PurpleFringingSection()
         case "crop": CropSection()

@@ -745,7 +745,9 @@ final class AppModel: ObservableObject {
         s.rotationSteps = settings.rotationSteps
         s.straighten = settings.straighten
         s.crop = settings.crop
+        s.portrait.faces = settings.portrait.faces  // faces belong to this photo
         settings = s
+        detectFacesIfNeeded()
     }
 
     func resetGeometry() {
@@ -1169,6 +1171,32 @@ final class AppModel: ObservableObject {
                 l.gradients = []
                 self.settings.layers[i] = l
                 self.autoMaskStatus = String(format: "Mask refined in %.1f s.", secs)
+            }
+        }
+    }
+
+    @Published var portraitStatus = ""
+    private var detectingFaces: URL?
+
+    /// Looks for faces (once per photo) so the Portrait sliders know where to work.
+    func detectFacesIfNeeded(force: Bool = false) {
+        guard let loaded = loaded, let photo = selected else { return }
+        guard force || (settings.portrait.faces == nil && settings.portrait.hasAdjustments), detectingFaces != photo else { return }
+        var s = settings
+        s.crop = .full
+        let proxy = loaded.proxy, lens = loaded.context.lens
+        detectingFaces = photo
+        portraitStatus = "Looking for faces…"
+        renderQueue.async { [weak self] in
+            let geo = Pipeline.rotatedAndStraightened(s, proxy, lens: lens)
+            let faces = Portrait.detect(geo)
+            DispatchQueue.main.async {
+                guard let self = self else { return }
+                if self.detectingFaces == photo { self.detectingFaces = nil }
+                guard self.selected == photo else { return }
+                self.settings.portrait.faces = faces
+                self.portraitStatus = faces.isEmpty ? "No face found." :
+                    faces.count == 1 ? "1 face found." : "\(faces.count) faces found."
             }
         }
     }

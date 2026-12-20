@@ -148,6 +148,45 @@ struct MoireSection: View {
     }
 }
 
+// MARK: - Portrait
+
+struct PortraitSection: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        PanelSection(title: "Portrait", onReset: {
+            model.settings.portrait = PortraitSettings()
+        }) {
+            HStack {
+                Text(status).font(.caption2).foregroundColor(.secondary)
+                Spacer()
+                Button("Find Faces") { model.detectFacesIfNeeded(force: true) }
+                    .font(.caption2)
+            }
+            Text("Face Skin").font(.caption).foregroundColor(.secondary).padding(.top, 2)
+            AdjustSlider(title: "Blemishes", key: \.portrait.blemishes, range: 0...100, format: "%.0f")
+            AdjustSlider(title: "Dark Circles", key: \.portrait.darkCircles, range: 0...100, format: "%.0f")
+            AdjustSlider(title: "Even Skin", key: \.portrait.evenSkin, range: 0...100, format: "%.0f")
+            AdjustSlider(title: "Contour", key: \.portrait.contour, range: 0...100, format: "%.0f")
+            Text("Eyes").font(.caption).foregroundColor(.secondary).padding(.top, 2)
+            AdjustSlider(title: "Iris", key: \.portrait.iris, range: 0...100, format: "%.0f")
+            AdjustSlider(title: "Whites", key: \.portrait.eyeWhites, range: 0...100, format: "%.0f")
+            Text("Teeth").font(.caption).foregroundColor(.secondary).padding(.top, 2)
+            AdjustSlider(title: "Whiten", key: \.portrait.teeth, range: 0...100, format: "%.0f")
+        }
+        .onAppear { model.detectFacesIfNeeded() }
+        .onChange(of: model.selected) { _ in model.detectFacesIfNeeded() }
+        .onChange(of: model.isLoading) { _ in model.detectFacesIfNeeded() }
+        .onChange(of: model.settings.portrait.hasAdjustments) { _ in model.detectFacesIfNeeded() }
+    }
+
+    private var status: String {
+        if !model.portraitStatus.isEmpty, model.settings.portrait.faces == nil { return model.portraitStatus }
+        guard let faces = model.settings.portrait.faces else { return "Faces are found when you move a slider." }
+        return faces.isEmpty ? "No face found." : faces.count == 1 ? "1 face found." : "\(faces.count) faces found."
+    }
+}
+
 // MARK: - Spot removal
 
 struct SpotRemovalSection: View {
