@@ -619,7 +619,7 @@ final class AppModel: ObservableObject {
         let secs = Date().timeIntervalSince(openStarted)
         lastOpenInfo = String(format: "%@ in %.1f s (%@)\n%@",
                               image.fromCache ? "Opened from saved preview" : (image.isDraft ? "Quick RAW preview" : "Decoded RAW"),
-                              secs, image.engine, openTiming)
+                              secs, image.engine, openTiming) + "\n" + SystemInfo.memoryText()
         loaded = image
         lensKey = ""
         engineName = image.engine

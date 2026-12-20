@@ -33,11 +33,25 @@ enum ProxyCache {
     private static let ioLock = NSLock()
     private static var writesSinceTrim = 0
 
-    /// File identity: path, size and modification date, plus the preferred engine.
-    private static func key(for url: URL, preferred: RawEngine) -> String? {
+    /// Size and date of each photo file, remembered for a minute so reading a saved preview
+    /// does not have to ask the (possibly busy or external) photo disk again.
+    private static var statCache: [String: (size: Int64, mtime: Double, at: Date)] = [:]
+    private static let statLock = NSLock()
+
+    private static func fileStat(_ url: URL) -> (Int64, Double)? {
+        statLock.lock()
+        if let s = statCache[url.path], Date().timeIntervalSince(s.at) < 60 { statLock.unlock(); return (s.size, s.mtime) }
+        statLock.unlock()
         guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return nil }
         let size = (attrs[.size] as? NSNumber)?.int64Value ?? 0
         let mtime = (attrs[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
+        statLock.lock(); statCache[url.path] = (size, mtime, Date()); statLock.unlock()
+        return (size, mtime)
+    }
+
+    /// File identity: path, size and modification date, plus the preferred engine.
+    private static func key(for url: URL, preferred: RawEngine) -> String? {
+        guard let (size, mtime) = fileStat(url) else { return nil }
         let text = "\(url.path)|\(size)|\(mtime)|\(preferred.rawValue)|\(ImageLoader.proxyMaxSide)|v\(version)"
         let digest = SHA256.hash(data: Data(text.utf8))
         return digest.map { String(format: "%02x", $0) }.joined()
@@ -71,14 +85,25 @@ enum ProxyCache {
     // MARK: - Read
 
     static func load(url: URL, preferred: RawEngine) -> LoadedImage? {
+        var t = Date()
+        var steps: [String] = []
+        func step(_ name: String) {
+            let now = Date()
+            steps.append(String(format: "%@ %.2f", name, now.timeIntervalSince(t)))
+            t = now
+        }
         guard var k = key(for: url, preferred: preferred) else { return nil }
+        step("photo file info")
         if !FileManager.default.fileExists(atPath: files(k).pixels.path), let o = otherEntry(url, preferred: preferred) { k = o }
         let f = files(k)
         guard let metaData = try? Data(contentsOf: f.meta),
-              let meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version,
-              let packed = try? Data(contentsOf: f.pixels),
-              let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data
+              let meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version
         else { return nil }
+        step("index")
+        guard let packed = try? Data(contentsOf: f.pixels) else { return nil }
+        step(String(format: "read %.0f MB", Double(packed.count) / 1_048_576))
+        guard let raw = try? (packed as NSData).decompressed(using: .lzfse) as Data else { return nil }
+        step("unpack")
         let w = meta.width, h = meta.height
         guard w > 0, h > 0, raw.count == w * h * 6 else { return nil }
 
@@ -97,14 +122,17 @@ enum ProxyCache {
         }
         let proxy = CIImage(bitmapData: rgba, bytesPerRow: w * 8, size: CGSize(width: w, height: h),
                             format: .RGBAh, colorSpace: linearSpace)
+        step("convert")
         // Mark as recently used.
         try? FileManager.default.setAttributes([.modificationDate: Date()], ofItemAtPath: f.pixels.path)
+        step("touch")
 
         let ctx = RenderContext(asShotKelvin: meta.kelvin, asShotTint: meta.tint, autoHaze: meta.haze,
                                 fullLongSide: max(meta.pixelWidth, meta.pixelHeight))
         return LoadedImage(url: url, proxy: proxy, engine: meta.engine,
                            pixelSize: CGSize(width: meta.pixelWidth, height: meta.pixelHeight), context: ctx,
-                           makeFull: ImageLoader.fullDecoder(url: url, engine: meta.engine), fromCache: true)
+                           makeFull: ImageLoader.fullDecoder(url: url, engine: meta.engine), fromCache: true,
+                           timing: "(" + steps.joined(separator: ", ") + " s)")
     }
 
     // MARK: - Write

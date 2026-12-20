@@ -118,7 +118,7 @@ enum ImageLoader {
         func secs(_ a: Date, _ b: Date = Date()) -> String { String(format: "%.2f s", b.timeIntervalSince(a)) }
         if var image = remembered(key) { image.timing = "in memory"; return image }
         if var cached = ProxyCache.load(url: url, preferred: preferred) {
-            cached.timing = "disk preview read " + secs(t0)
+            cached.timing = "disk preview read " + secs(t0) + " " + cached.timing
             return cached
         }
         let t1 = Date()
