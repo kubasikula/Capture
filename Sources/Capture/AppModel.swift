@@ -84,7 +84,7 @@ final class AppModel: ObservableObject {
         cropMode = false
     }
     @Published var splitPosition: CGFloat = 0.5
-    @Published var cropAspect: CropAspect = .free {
+    @Published var cropAspect: CropAspect = .original {
         didSet { applyCropAspect() }
     }
     @Published var pickMode: PickMode = .none
