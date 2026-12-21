@@ -303,6 +303,17 @@ enum Bench {
             print(String(format: "%8.0f ms  %@ 100: change inside face %.2f (max %d), outside %.3f", ms, label,
                          inside / Double(max(1, inN)), maxIn, outside / Double(max(1, outN))))
         }
+        // Preview with retouching on: moving another slider should reuse the retouched image.
+        var pctx = RenderContext()
+        pctx.fullLongSide = Double(max(e.width, e.height)) * 3
+        var ps = base
+        ps.portrait.blemishes = 50; ps.portrait.evenSkin = 50; ps.portrait.hair = 50
+        for (i, ev) in [0.0, 0.3, 0.6].enumerated() {
+            ps.exposure = ev
+            let t0 = Date()
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(ps, to: proxy, context: pctx))
+            print(String(format: "%8.0f ms  preview with retouching, exposure slider move %d", Date().timeIntervalSince(t0) * 1000, i))
+        }
         // All at 50, for the look of it.
         var all = base
         all.portrait.blemishes = 50; all.portrait.darkCircles = 50; all.portrait.evenSkin = 50

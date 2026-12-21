@@ -369,6 +369,54 @@ enum Portrait {
     }
     """)
 
+    // MARK: - Kept result for the preview
+
+    private static var kept: (source: ObjectIdentifier, key: EditSettings, image: CIImage)?
+    private static let keptLock = NSLock()
+
+    /// The settings with everything that comes after the retouching set to defaults, so slider
+    /// moves in tone, color, detail and layers keep the stored result.
+    private static func cacheKey(_ s: EditSettings) -> EditSettings {
+        var k = s
+        let d = EditSettings()
+        k.wbKelvin = nil; k.wbTint = nil
+        k.exposure = d.exposure; k.contrast = d.contrast; k.brightness = d.brightness
+        k.saturation = d.saturation; k.vibrance = d.vibrance
+        k.highlights = d.highlights; k.shadows = d.shadows; k.whites = d.whites; k.blacks = d.blacks
+        k.levels = d.levels; k.curves = d.curves
+        k.clarityMethod = d.clarityMethod; k.clarity = d.clarity; k.structure = d.structure
+        k.dehaze = d.dehaze; k.hazeColor = d.hazeColor
+        k.vignette = d.vignette; k.vignetteMethod = d.vignetteMethod
+        k.baseCurve = d.baseCurve; k.colorBasic = d.colorBasic; k.colorAdvanced = d.colorAdvanced
+        k.skinTone = d.skinTone; k.colorBalance = d.colorBalance; k.blackWhite = d.blackWhite; k.normalize = d.normalize
+        k.sharpening = d.sharpening; k.sharpenRadius = d.sharpenRadius; k.sharpenThreshold = d.sharpenThreshold
+        k.haloSuppression = d.haloSuppression; k.noiseReduction = d.noiseReduction; k.nrDetails = d.nrDetails
+        k.nrColor = d.nrColor; k.nrSinglePixel = d.nrSinglePixel
+        k.grainType = d.grainType; k.grainImpact = d.grainImpact; k.grainSize = d.grainSize
+        k.moireAmount = d.moireAmount; k.moirePattern = d.moirePattern
+        k.layers = []
+        return k
+    }
+
+    /// Like `apply`, but the result is rendered once and reused while only later settings change.
+    static func applyCached(_ s: EditSettings, _ input: CIImage, source: CIImage) -> CIImage {
+        guard s.portrait.isActive else { return input }
+        let e = input.extent
+        guard max(e.width, e.height) <= 4000 else { return apply(s, input) }
+        let id = ObjectIdentifier(source)
+        let key = cacheKey(s)
+        keptLock.lock()
+        if let k = kept, k.source == id, k.key == key, k.image.extent == e { keptLock.unlock(); return k.image }
+        keptLock.unlock()
+        let out = apply(s, input)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        guard let cg = Renderer.shared.context.createCGImage(out, from: e, format: .RGBAh, colorSpace: space) else { return out }
+        let baked = CIImage(cgImage: cg, options: [.colorSpace: space])
+            .transformed(by: CGAffineTransform(translationX: e.minX, y: e.minY))
+        keptLock.lock(); kept = (id, key, baked); keptLock.unlock()
+        return baked
+    }
+
     /// Applies the retouching to `input` (the cropped photo), with faces placed via the crop.
     static func apply(_ s: EditSettings, _ input: CIImage) -> CIImage {
         let p = s.portrait

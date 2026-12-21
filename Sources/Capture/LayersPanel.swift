@@ -64,18 +64,26 @@ struct LayersSection: View {
                 .foregroundColor(model.showMask ? .accentColor : .primary)
                 .help("Display Mask (M)")
                 Spacer()
-                Menu {
+            }
+
+            // Add / delete: large, labelled buttons.
+            HStack(spacing: 6) {
+                Button { model.addLayer() } label: {
+                    Label("New Layer", systemImage: "plus.square.on.square").frame(maxWidth: .infinity)
+                }
+                .contextMenu {
                     Button("New Empty Layer") { model.addLayer() }
                     Button("New Filled Layer") { model.addLayer(filled: true) }
-                } label: { Image(systemName: "plus") }
-                .menuStyle(.borderlessButton)
-                .frame(width: 30)
-                .help("Add a layer")
-                Button { model.deleteSelectedLayer() } label: { Image(systemName: "minus") }
-                    .buttonStyle(.plain)
-                    .disabled(layer == nil)
-                    .help("Delete the selected layer")
+                }
+                .help("Add an empty layer (right-click for a filled one)")
+                Button(role: .destructive) { model.deleteSelectedLayer() } label: {
+                    Label("Delete Layer", systemImage: "trash").frame(maxWidth: .infinity)
+                }
+                .disabled(layer == nil)
+                .help("Delete the selected layer")
             }
+            .controlSize(.regular)
+            .font(.system(size: 12))
 
             if let l = layer {
                 HStack {
@@ -146,25 +154,60 @@ struct LayersSection: View {
 
     private func row(title: String, id: UUID?, enabled: Bool?) -> some View {
         let selected = model.selectedLayerID == id
-        return HStack(spacing: 6) {
+        let l = id.flatMap { i in model.settings.layers.first { $0.id == i } }
+        return HStack(spacing: 8) {
             if let on = enabled, let id = id {
-                Toggle("", isOn: Binding(get: { on }, set: { v in
-                    if let i = model.settings.layers.firstIndex(where: { $0.id == id }) { model.settings.layers[i].enabled = v }
-                }))
-                .labelsHidden()
-                .toggleStyle(.checkbox)
+                // Show / hide the layer.
+                Button {
+                    if let i = model.settings.layers.firstIndex(where: { $0.id == id }) { model.settings.layers[i].enabled.toggle() }
+                } label: {
+                    Image(systemName: on ? "eye" : "eye.slash")
+                        .frame(width: 24, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(on ? .primary : .secondary)
+                .help(on ? "Hide this layer" : "Show this layer")
             } else {
-                Spacer().frame(width: 16)
+                Image(systemName: "photo").frame(width: 24, height: 22).foregroundColor(.secondary)
             }
             Text(title).font(.system(size: 12)).lineLimit(1)
+                .foregroundColor(enabled == false ? .secondary : .primary)
+            if let l = l, l.hasMask {
+                Image(systemName: l.aiMask != nil ? "sparkles" : "circle.lefthalf.filled")
+                    .font(.system(size: 10)).foregroundColor(.secondary)
+                    .help("This layer has a mask")
+            }
             Spacer()
+            if let id = id {
+                // Delete right on the row: a big target, always in the same place.
+                Button {
+                    model.selectedLayerID = id
+                    model.deleteSelectedLayer()
+                } label: {
+                    Image(systemName: "trash")
+                        .frame(width: 26, height: 22)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(.secondary)
+                .help("Delete this layer")
+            }
         }
-        .padding(.horizontal, 8).padding(.vertical, 4)
-        .background(selected ? Color(white: 0.32) : Color.clear)
+        .padding(.horizontal, 6).padding(.vertical, 5)
+        .background(selected ? Color.accentColor.opacity(0.35) : Color.clear)
         .contentShape(Rectangle())
         .onTapGesture {
             model.selectedLayerID = id
             if id == nil && model.pickMode.isMaskTool { model.pickMode = .none }
+        }
+        .contextMenu {
+            if let id = id {
+                Button("Delete Layer") { model.selectedLayerID = id; model.deleteSelectedLayer() }
+                Button(enabled == true ? "Hide Layer" : "Show Layer") {
+                    if let i = model.settings.layers.firstIndex(where: { $0.id == id }) { model.settings.layers[i].enabled.toggle() }
+                }
+            }
         }
     }
 }
