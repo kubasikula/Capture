@@ -1325,12 +1325,12 @@ final class AppModel: ObservableObject {
 
     static func scaledCopy(_ full: CIImage, step: CGFloat) -> CIImage? {
         let e = full.extent
-        let small = Pipeline.toOrigin(full.applyingFilter("CILanczosScaleTransform", parameters: [
+        let small = Pipeline.toOrigin(full.applyingFilter("CIBicubicScaleTransform", parameters: [
             kCIInputScaleKey: step, kCIInputAspectRatioKey: 1.0,
         ]))
         let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
-        let rect = CGRect(x: 0, y: 0, width: (e.width * step).rounded(.down), height: (e.height * step).rounded(.down))
-        guard let cg = Renderer.shared.context.createCGImage(small, from: rect, format: .RGBAh, colorSpace: space) else { return nil }
+        let size = CGSize(width: (e.width * step).rounded(.down), height: (e.height * step).rounded(.down))
+        guard let cg = Renderer.shared.renderInStrips(small, size: size, halfFloat: true, colorSpace: space) else { return nil }
         return CIImage(cgImage: cg, options: [.colorSpace: space])
     }
 
@@ -1411,7 +1411,13 @@ final class AppModel: ObservableObject {
                 if warn { img = Pipeline.exposureWarning(img) }
                 if let r = rangeView { img = ColorCube.rangeView(r, img) }
                 img = Pipeline.toOrigin(img)
-                let cg = Renderer.shared.renderForDisplay(img.cropped(to: CGRect(origin: .zero, size: request.pixels)))
+                // In strips: stops as soon as a newer view is wanted, and leaves the GPU free in between.
+                let cg = Renderer.shared.renderInStrips(img, size: request.pixels, halfFloat: false,
+                                                        colorSpace: Renderer.shared.displaySpace) {
+                    var newer = false
+                    DispatchQueue.main.sync { newer = gen != self.detailGeneration }
+                    return newer
+                }
                 let took = Date().timeIntervalSince(started)
                 DispatchQueue.main.async {
                     if wasQuick { self.timingZoomQuick = took } else { self.timingZoomSharp = took }
@@ -1420,7 +1426,7 @@ final class AppModel: ObservableObject {
                     self.detail = (cg, request.region)
                     if wasQuick {
                         // Sharp version once the slider has rested a moment.
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                             if gen == self.detailGeneration { self.requestDetail(request) }
                         }
                     }
