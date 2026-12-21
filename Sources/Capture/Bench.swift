@@ -184,6 +184,7 @@ enum Bench {
                          enc.flatMap { ProxyCache.lzfseDecode($0, size: sample.count) } == sample ? "identical" : "MISMATCH"))
         }
         exportProgress(url)
+        zoomed(url)
         masks(url)
         portrait(url)
         contention(url)
@@ -234,6 +235,38 @@ enum Bench {
                 if r == 10, let out = out { ascii(out) }
             }
         }
+    }
+
+    /// The view zoomed to about 48 %: slider moves on the full photo vs. on a half-size copy.
+    private static func zoomed(_ url: URL) {
+        print("---- zoomed to 48 % ----")
+        guard let img = try? ImageLoader.load(url: url, preferred: .libraw), let full = try? img.makeFull() else { return }
+        let faces = Portrait.detect(Pipeline.rotatedAndStraightened(EditSettings(), img.proxy))
+        var s = EditSettings()
+        s.portrait.faces = faces
+        s.portrait.hair = 50; s.portrait.evenSkin = 40
+        let view = CGSize(width: 1800, height: 1200)
+        func frame(_ source: CIImage) -> Double {
+            let t = Date()
+            let edited = Pipeline.apply(s, to: source, context: img.context)
+            let e = edited.extent
+            let scale = view.width / e.width * 2   // half of the photo across the view
+            let rect = CGRect(x: e.minX, y: e.minY, width: e.width / 2, height: e.height / 2)
+            let out = Pipeline.toOrigin(edited.cropped(to: rect).applyingFilter("CILanczosScaleTransform",
+                                        parameters: [kCIInputScaleKey: min(1, scale), kCIInputAspectRatioKey: 1.0]))
+            _ = Renderer.shared.renderForDisplay(out.cropped(to: CGRect(origin: .zero, size: view)))
+            return Date().timeIntervalSince(t) * 1000
+        }
+        for i in 0..<3 { s.exposure = Double(i) * 0.2; print(String(format: "%8.0f ms  full photo, slider move %d", frame(full), i)) }
+        let t = Date()
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let e = full.extent
+        let small = Pipeline.toOrigin(full.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 0.5, kCIInputAspectRatioKey: 1.0]))
+        guard let cg = Renderer.shared.context.createCGImage(small, from: CGRect(x: 0, y: 0, width: (e.width * 0.5).rounded(.down), height: (e.height * 0.5).rounded(.down)),
+                                                             format: .RGBAh, colorSpace: space) else { return }
+        let half = CIImage(cgImage: cg, options: [.colorSpace: space])
+        print(String(format: "%8.0f ms  make half-size copy (once per zoom step)", Date().timeIntervalSince(t) * 1000))
+        for i in 0..<4 { s.portrait.hair = 50 + Double(i) * 10; print(String(format: "%8.0f ms  half-size copy, slider move %d", frame(half), i)) }
     }
 
     /// LibRaw's progress reports during a full decode (they drive the export bar).

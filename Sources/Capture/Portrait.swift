@@ -409,7 +409,8 @@ enum Portrait {
     /// Applies the retouching to `input` (the cropped photo), with faces placed via the crop.
     /// Blurred copies of the face area, kept for the preview: they depend only on the photo,
     /// not on the Portrait sliders, so moving a slider just runs the final step.
-    private static var keptBlurs: (source: ObjectIdentifier, key: EditSettings, work: CGRect, images: [CIImage])?
+    /// A few entries: the preview and the zoomed view each keep their own.
+    private static var keptBlurs: [(source: ObjectIdentifier, key: EditSettings, work: CGRect, images: [CIImage])] = []
 
     static func apply(_ s: EditSettings, _ input: CIImage, source: CIImage? = nil) -> CIImage {
         let p = s.portrait
@@ -472,7 +473,7 @@ enum Portrait {
             key.portrait.faces = faces
             let id = ObjectIdentifier(source)
             keptLock.lock()
-            let hit = keptBlurs.flatMap { $0.source == id && $0.key == key && $0.work == work ? $0.images : nil }
+            let hit = keptBlurs.first { $0.source == id && $0.key == key && $0.work == work }?.images
             keptLock.unlock()
             if let hit = hit {
                 blurs = hit
@@ -484,7 +485,11 @@ enum Portrait {
                     return CIImage(cgImage: cg, options: [.colorSpace: space])
                         .transformed(by: CGAffineTransform(translationX: work.minX, y: work.minY))
                 }
-                keptLock.lock(); keptBlurs = (id, key, work, blurs); keptLock.unlock()
+                keptLock.lock()
+                keptBlurs.removeAll { $0.source == id }
+                keptBlurs.append((id, key, work, blurs))
+                if keptBlurs.count > 3 { keptBlurs.removeFirst() }
+                keptLock.unlock()
             }
         } else {
             blurs = makeBlurs()

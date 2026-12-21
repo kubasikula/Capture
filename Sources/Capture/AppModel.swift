@@ -524,6 +524,7 @@ final class AppModel: ObservableObject {
         loaded = nil
         detail = nil
         fullImage = nil
+        detailQueue.async { [weak self] in self?.detailCopy = nil }
         loadToken += 1
         let token = loadToken
         setLiveToken(token)
@@ -1253,6 +1254,24 @@ final class AppModel: ObservableObject {
         return w * max(1, fullLong / proxyLong)
     }
 
+    /// A smaller copy of the full photo for zoom levels below 100 %, kept for the current step.
+    private var detailCopy: (url: URL, step: CGFloat, image: CIImage)?
+
+    private func detailSource(_ full: CIImage, url: URL, scale: CGFloat) -> CIImage {
+        guard let step = [0.25, 0.35, 0.5, 0.7].map({ CGFloat($0) }).first(where: { $0 >= scale * 1.05 }) else { return full }
+        if let c = detailCopy, c.url == url, c.step == step { return c.image }
+        let e = full.extent
+        let small = Pipeline.toOrigin(full.applyingFilter("CILanczosScaleTransform", parameters: [
+            kCIInputScaleKey: step, kCIInputAspectRatioKey: 1.0,
+        ]))
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        let rect = CGRect(x: 0, y: 0, width: (e.width * step).rounded(.down), height: (e.height * step).rounded(.down))
+        guard let cg = Renderer.shared.context.createCGImage(small, from: rect, format: .RGBAh, colorSpace: space) else { return full }
+        let img = CIImage(cgImage: cg, options: [.colorSpace: space])
+        detailCopy = (url, step, img)
+        return img
+    }
+
     func requestDetail(_ request: DetailRequest?) {
         lastDetailRequest = request
         detailWork?.cancel()
@@ -1286,7 +1305,12 @@ final class AppModel: ObservableObject {
                         self.isLoadingDetail = false
                     }
                 }
-                let edited = Pipeline.apply(s, to: full, context: loaded.context)
+                // Zoomed out below ~75 %: work on a smaller copy of the full photo (made once per zoom
+                // step), like the normal preview, instead of redoing the full 50 MP on every slider move.
+                let geo = Pipeline.geometry(s, full, lens: loaded.context.lens).extent
+                let wanted = request.pixels.width / max(1, request.region.width * geo.width)
+                let source = self.detailSource(full, url: loaded.url, scale: wanted)
+                let edited = Pipeline.apply(s, to: source, context: loaded.context)
                 let e = edited.extent
                 let r = request.region
                 let rect = CGRect(x: e.minX + r.minX * e.width, y: e.minY + (1 - r.maxY) * e.height,
