@@ -267,6 +267,20 @@ enum Bench {
         let half = CIImage(cgImage: cg, options: [.colorSpace: space])
         print(String(format: "%8.0f ms  make half-size copy (once per zoom step)", Date().timeIntervalSince(t) * 1000))
         for i in 0..<4 { s.portrait.hair = 50 + Double(i) * 10; print(String(format: "%8.0f ms  half-size copy, slider move %d", frame(half), i)) }
+        // Zoomed to 100 %: a 1800 × 1200 window on the full photo vs. the same window on the half-size copy.
+        func window(_ source: CIImage, _ k: CGFloat) -> Double {
+            let t = Date()
+            let edited = Pipeline.apply(s, to: source, context: img.context)
+            let e = edited.extent
+            let w = view.width / k, h = view.height / k
+            let rect = CGRect(x: e.midX - w / 2, y: e.midY - h / 2, width: w, height: h).integral
+            var out = Pipeline.toOrigin(edited.cropped(to: rect))
+            if k != 1 { out = out.transformed(by: CGAffineTransform(scaleX: k, y: k)) }
+            _ = Renderer.shared.renderForDisplay(out.cropped(to: CGRect(origin: .zero, size: view)))
+            return Date().timeIntervalSince(t) * 1000
+        }
+        for i in 0..<3 { s.exposure = 0.1 * Double(i); print(String(format: "%8.0f ms  100 %%, full photo, slider move %d", window(full, 1), i)) }
+        for i in 0..<3 { s.exposure = 0.1 * Double(i); print(String(format: "%8.0f ms  100 %%, quick (half-size copy), slider move %d", window(half, 2), i)) }
     }
 
     /// LibRaw's progress reports during a full decode (they drive the export bar).

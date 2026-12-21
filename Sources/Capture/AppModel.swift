@@ -255,8 +255,10 @@ final class AppModel: ObservableObject {
             }
             return event
         }
-        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+        keyMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .keyUp]) { [weak self] event in
             guard let self = self else { return event }
+            if event.keyCode == 49 { return self.handleSpace(event) ? nil : event }
+            guard event.type == .keyDown else { return event }
             return self.handleShortcut(event) ? nil : event
         }
         if let path = UserDefaults.standard.string(forKey: "lastFolder") {
@@ -282,6 +284,26 @@ final class AppModel: ObservableObject {
 
     /// Physical number-row keys, so ratings work on any keyboard layout (e.g. Czech, where they type ě š č…).
     private static let digitKeyCodes: [UInt16: Int] = [29: 0, 18: 1, 19: 2, 20: 3, 21: 4, 23: 5, 82: 0, 83: 1, 84: 2, 85: 3, 86: 4, 87: 5]
+
+    /// Space held down: the zoomed photo can be dragged around (like the hand tool).
+    @Published var spaceHeld = false
+
+    private func handleSpace(_ event: NSEvent) -> Bool {
+        if event.type == .keyUp {
+            guard spaceHeld else { return false }
+            spaceHeld = false
+            NSCursor.pop()
+            return true
+        }
+        guard NSApp.modalWindow == nil, event.window?.attachedSheet == nil else { return false }
+        if userIsTyping, let tv = event.window?.firstResponder as? NSTextView, tv.isFieldEditor { return false }
+        guard zoom != nil else { return false }
+        if !spaceHeld {
+            spaceHeld = true
+            NSCursor.openHand.push()
+        }
+        return true   // also swallows key repeats
+    }
 
     /// Returns true when the key was used as a shortcut.
     private func handleShortcut(_ event: NSEvent) -> Bool {
@@ -525,6 +547,7 @@ final class AppModel: ObservableObject {
         detail = nil
         fullImage = nil
         detailQueue.async { [weak self] in self?.detailCopy = nil }
+        quickLock.lock(); quickCopy = nil; quickLock.unlock()
         loadToken += 1
         let token = loadToken
         setLiveToken(token)
@@ -867,7 +890,7 @@ final class AppModel: ObservableObject {
         let warn = exposureWarning
         let rangeView = viewedRange
         let maskLayer = (showMask || maskDrawing) ? selectedLayer : nil
-        if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest) }
+        if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest, quick: true) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
             let renderer = Renderer.shared
@@ -1256,23 +1279,55 @@ final class AppModel: ObservableObject {
 
     /// A smaller copy of the full photo for zoom levels below 100 %, kept for the current step.
     private var detailCopy: (url: URL, step: CGFloat, image: CIImage)?
+    /// Half-size copy used while sliders move above 75 % zoom; made in the background.
+    private var quickCopy: (url: URL, image: CIImage)?
+    private var quickCopyBuilding: URL?
+    private let quickLock = NSLock()
+    private let quickQueue = DispatchQueue(label: "capture.quickcopy", qos: .utility)
 
-    private func detailSource(_ full: CIImage, url: URL, scale: CGFloat) -> CIImage {
-        guard let step = [0.25, 0.35, 0.5, 0.7].map({ CGFloat($0) }).first(where: { $0 >= scale * 1.05 }) else { return full }
-        if let c = detailCopy, c.url == url, c.step == step { return c.image }
+    private func readyCopy(url: URL) -> CIImage? {
+        quickLock.lock(); defer { quickLock.unlock() }
+        return quickCopy?.url == url ? quickCopy?.image : nil
+    }
+
+    private func prepareCopy(_ full: CIImage, url: URL) {
+        quickLock.lock()
+        if quickCopy?.url == url || quickCopyBuilding == url { quickLock.unlock(); return }
+        quickCopyBuilding = url
+        quickLock.unlock()
+        quickQueue.async { [weak self] in
+            let img = Self.scaledCopy(full, step: 0.5)
+            guard let self = self else { return }
+            self.quickLock.lock()
+            if let img = img { self.quickCopy = (url, img) }
+            if self.quickCopyBuilding == url { self.quickCopyBuilding = nil }
+            self.quickLock.unlock()
+        }
+    }
+
+    static func scaledCopy(_ full: CIImage, step: CGFloat) -> CIImage? {
         let e = full.extent
         let small = Pipeline.toOrigin(full.applyingFilter("CILanczosScaleTransform", parameters: [
             kCIInputScaleKey: step, kCIInputAspectRatioKey: 1.0,
         ]))
         let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
         let rect = CGRect(x: 0, y: 0, width: (e.width * step).rounded(.down), height: (e.height * step).rounded(.down))
-        guard let cg = Renderer.shared.context.createCGImage(small, from: rect, format: .RGBAh, colorSpace: space) else { return full }
-        let img = CIImage(cgImage: cg, options: [.colorSpace: space])
+        guard let cg = Renderer.shared.context.createCGImage(small, from: rect, format: .RGBAh, colorSpace: space) else { return nil }
+        return CIImage(cgImage: cg, options: [.colorSpace: space])
+    }
+
+    private func detailSource(_ full: CIImage, url: URL, scale: CGFloat) -> CIImage {
+        guard let step = [0.25, 0.35, 0.5, 0.7].map({ CGFloat($0) }).first(where: { $0 >= scale * 1.05 }) else { return full }
+        if let c = detailCopy, c.url == url, c.step == step { return c.image }
+        if step == 0.5, let q = readyCopy(url: url) { return q }   // same size as the quick copy
+        guard let img = Self.scaledCopy(full, step: step) else { return full }
         detailCopy = (url, step, img)
         return img
     }
 
-    func requestDetail(_ request: DetailRequest?) {
+    /// `quick`: an edit is in progress (a slider is moving). Zoomed above 75 %, the view is then
+    /// drawn from a half-size copy at once, and in full resolution when the edits pause.
+    func requestDetail(_ request: DetailRequest?, quick: Bool = false) {
         lastDetailRequest = request
         detailWork?.cancel()
         detailGeneration += 1
@@ -1309,7 +1364,16 @@ final class AppModel: ObservableObject {
                 // step), like the normal preview, instead of redoing the full 50 MP on every slider move.
                 let geo = Pipeline.geometry(s, full, lens: loaded.context.lens).extent
                 let wanted = request.pixels.width / max(1, request.region.width * geo.width)
-                let source = self.detailSource(full, url: loaded.url, scale: wanted)
+                var source = self.detailSource(full, url: loaded.url, scale: wanted)
+                var wasQuick = false
+                if quick, source === full {
+                    if let copy = self.readyCopy(url: loaded.url) {
+                        source = copy
+                        wasQuick = true
+                    } else {
+                        self.prepareCopy(full, url: loaded.url)
+                    }
+                }
                 let edited = Pipeline.apply(s, to: source, context: loaded.context)
                 let e = edited.extent
                 let r = request.region
@@ -1332,11 +1396,18 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     guard gen == self.detailGeneration, let cg = cg else { return }
                     self.detail = (cg, request.region)
+                    if wasQuick {
+                        // Sharp version once the slider has rested a moment.
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                            if gen == self.detailGeneration { self.requestDetail(request) }
+                        }
+                    }
                 }
+                if !quick, source === full { self.prepareCopy(full, url: loaded.url) }
             }
         }
         detailWork = work
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: work)
+        DispatchQueue.main.asyncAfter(deadline: .now() + (quick ? 0.02 : 0.12), execute: work)
     }
 
     // MARK: - Pointer readout and pickers

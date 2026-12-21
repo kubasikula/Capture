@@ -119,6 +119,13 @@ struct ViewerView: View {
                         if gridShow && !model.cropMode {
                             GridLines(rect: rect)
                         }
+                        // Space held: drag moves the zoomed photo, whatever tool is active.
+                        if model.spaceHeld && model.zoom != nil {
+                            Color.clear
+                                .contentShape(Rectangle())
+                                .gesture(panGesture(rect: rect, fit: fit, view: geo.size))
+                                .frame(width: geo.size.width, height: geo.size.height)
+                        }
                         DetailRequester(request: detailRequest(rect: rect, view: geo.size, proxySize: size))
                         RegionReporter(region: visibleRegion(rect: rect, view: geo.size))
                     }
