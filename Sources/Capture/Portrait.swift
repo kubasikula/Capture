@@ -371,7 +371,6 @@ enum Portrait {
 
     // MARK: - Kept result for the preview
 
-    private static var kept: (source: ObjectIdentifier, key: EditSettings, image: CIImage)?
     private static let keptLock = NSLock()
 
     /// The settings with everything that comes after the retouching set to defaults, so slider
@@ -403,18 +402,8 @@ enum Portrait {
         guard s.portrait.isActive else { return input }
         let e = input.extent
         guard max(e.width, e.height) <= 4000 else { return apply(s, input) }
-        let id = ObjectIdentifier(source)
-        let key = cacheKey(s)
-        keptLock.lock()
-        if let k = kept, k.source == id, k.key == key, k.image.extent == e { keptLock.unlock(); return k.image }
-        keptLock.unlock()
-        let out = apply(s, input, source: source)
-        let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
-        guard let cg = Renderer.shared.context.createCGImage(out, from: e, format: .RGBAh, colorSpace: space) else { return out }
-        let baked = CIImage(cgImage: cg, options: [.colorSpace: space])
-            .transformed(by: CGAffineTransform(translationX: e.minX, y: e.minY))
-        keptLock.lock(); kept = (id, key, baked); keptLock.unlock()
-        return baked
+        // The blurred copies are kept (see `apply`); the last step itself is one quick pass.
+        return apply(s, input, source: source)
     }
 
     /// Applies the retouching to `input` (the cropped photo), with faces placed via the crop.
