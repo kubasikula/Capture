@@ -215,6 +215,17 @@ final class AppModel: ObservableObject {
     @Published var selectedSpotID: UUID?
     /// How the current photo was opened, for the Settings panel.
     @Published var lastOpenInfo = ""
+    /// How long the last redraws took while editing (shown in Settings).
+    @Published var editTiming = ""
+    private var timingPreview = 0.0, timingZoomQuick = 0.0, timingZoomSharp = 0.0, timingCopy = 0.0
+
+    private func updateEditTiming() {
+        var parts = [String(format: "preview %.0f ms", timingPreview * 1000)]
+        if timingZoomQuick > 0 { parts.append(String(format: "zoom quick %.0f ms", timingZoomQuick * 1000)) }
+        if timingZoomSharp > 0 { parts.append(String(format: "zoom sharp %.0f ms", timingZoomSharp * 1000)) }
+        if timingCopy > 0 { parts.append(String(format: "zoom copy %.1f s", timingCopy)) }
+        editTiming = "Last redraw: " + parts.joined(separator: ", ")
+    }
     @Published var isUpgrading = false
     @Published var caStatus = ""
     private var openStarted = Date()
@@ -893,6 +904,7 @@ final class AppModel: ObservableObject {
         if zoom != nil, lastDetailRequest != nil { requestDetail(lastDetailRequest, quick: true) }
         renderQueue.async { [weak self] in
             guard let self = self, self.isCurrent(g) else { return }
+            let started = Date()
             let renderer = Renderer.shared
             let edited = Pipeline.apply(s, to: proxy, context: ctx)
             let clean = renderer.renderForDisplay(edited)
@@ -908,7 +920,10 @@ final class AppModel: ObservableObject {
                 guard let d = cg.dataProvider?.data as Data? else { return nil }
                 return (d, cg.width, cg.height, cg.bytesPerRow)
             }
+            let took = Date().timeIntervalSince(started)
             DispatchQueue.main.async {
+                self.timingPreview = took
+                self.updateEditTiming()
                 guard self.isCurrent(g) else { return }
                 self.afterImage = after
                 self.beforeImage = before
@@ -1296,8 +1311,11 @@ final class AppModel: ObservableObject {
         quickCopyBuilding = url
         quickLock.unlock()
         quickQueue.async { [weak self] in
+            let t0 = Date()
             let img = Self.scaledCopy(full, step: 0.5)
             guard let self = self else { return }
+            let took = Date().timeIntervalSince(t0)
+            DispatchQueue.main.async { self.timingCopy = took; self.updateEditTiming() }
             self.quickLock.lock()
             if let img = img { self.quickCopy = (url, img) }
             if self.quickCopyBuilding == url { self.quickCopyBuilding = nil }
@@ -1362,6 +1380,7 @@ final class AppModel: ObservableObject {
                 }
                 // Zoomed out below ~75 %: work on a smaller copy of the full photo (made once per zoom
                 // step), like the normal preview, instead of redoing the full 50 MP on every slider move.
+                let started = Date()
                 let geo = Pipeline.geometry(s, full, lens: loaded.context.lens).extent
                 let wanted = request.pixels.width / max(1, request.region.width * geo.width)
                 var source = self.detailSource(full, url: loaded.url, scale: wanted)
@@ -1393,7 +1412,10 @@ final class AppModel: ObservableObject {
                 if let r = rangeView { img = ColorCube.rangeView(r, img) }
                 img = Pipeline.toOrigin(img)
                 let cg = Renderer.shared.renderForDisplay(img.cropped(to: CGRect(origin: .zero, size: request.pixels)))
+                let took = Date().timeIntervalSince(started)
                 DispatchQueue.main.async {
+                    if wasQuick { self.timingZoomQuick = took } else { self.timingZoomSharp = took }
+                    self.updateEditTiming()
                     guard gen == self.detailGeneration, let cg = cg else { return }
                     self.detail = (cg, request.region)
                     if wasQuick {

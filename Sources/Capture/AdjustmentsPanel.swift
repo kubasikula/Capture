@@ -258,6 +258,12 @@ struct AdjustmentsPanel: View {
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
+            if !model.editTiming.isEmpty {
+                Text(model.editTiming)
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
     }
 
