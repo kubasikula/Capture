@@ -471,8 +471,9 @@ enum Portrait {
         let skinP = CIVector(x: p.blemishes / 100, y: p.darkCircles / 100, z: p.evenSkin / 100 * 0.9, w: p.contour / 100)
         let eyeP = CIVector(x: p.irisLeft / 100, y: p.whitesLeft / 100, z: p.teeth / 100, w: p.hair / 100)
         let eyeQ = CIVector(x: p.irisRight / 100, y: p.whitesRight / 100, z: 0, w: 0)
-        guard let done = k.apply(extent: work, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
-                                                           skinP, eyeP, eyeQ]) else { return input }
-        return done.composited(over: input).cropped(to: e)
+        // Over the whole photo (the masks are empty outside `work`, so pixels there stay as they are;
+        // compositing instead would lose photos whose alpha channel is not set).
+        return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
+                                              skinP, eyeP, eyeQ]) ?? input
     }
 }
