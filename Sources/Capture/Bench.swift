@@ -279,6 +279,28 @@ enum Bench {
             _ = Renderer.shared.renderForDisplay(out.cropped(to: CGRect(origin: .zero, size: view)))
             return Date().timeIntervalSince(t) * 1000
         }
+        // Strip rendering gives the same picture as one render, and how long it takes.
+        do {
+            let edited = Pipeline.toOrigin(Pipeline.apply(s, to: full, context: img.context))
+            let rect = CGRect(x: 0, y: 0, width: 2400, height: 2000)
+            var t0 = Date()
+            let one = Renderer.shared.context.createCGImage(edited.cropped(to: rect), from: rect, format: .RGBA8,
+                                                            colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let tOne = Date().timeIntervalSince(t0) * 1000
+            t0 = Date()
+            let strips = Renderer.shared.renderInStrips(edited, size: rect.size, halfFloat: false,
+                                                        colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let tStrips = Date().timeIntervalSince(t0) * 1000
+            if let o = one, let st = strips, let a = o.dataProvider?.data as Data?, let b = st.dataProvider?.data as Data? {
+                var diff = 0
+                let w = min(o.width, st.width), h = min(o.height, st.height)
+                for y in stride(from: 0, to: h, by: 7) { for x in stride(from: 0, to: w, by: 5) {
+                    let i = y * o.bytesPerRow + x * 4, j = y * st.bytesPerRow + x * 4
+                    if i < a.count && j < b.count { diff = max(diff, abs(Int(a[i]) - Int(b[j]))) }
+                } }
+                print(String(format: "    strips: one render %.0f ms, strips %.0f ms, largest difference %d", tOne, tStrips, diff))
+            } else { print("    strips: could not compare (\(one?.bytesPerRow ?? 0) vs \(strips?.bytesPerRow ?? 0))") }
+        }
         for i in 0..<3 { s.exposure = 0.1 * Double(i); print(String(format: "%8.0f ms  100 %%, full photo, slider move %d", window(full, 1), i)) }
         for i in 0..<3 { s.exposure = 0.1 * Double(i); print(String(format: "%8.0f ms  100 %%, quick (half-size copy), slider move %d", window(half, 2), i)) }
     }

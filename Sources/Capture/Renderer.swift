@@ -96,6 +96,37 @@ final class Renderer {
         return context.createCGImage(image, from: rect, format: .RGBA8, colorSpace: displaySpace)
     }
 
+    /// Renders `image` (origin 0, 0) in horizontal strips. Each strip is a short piece of GPU work,
+    /// so the screen and the sliders stay responsive meanwhile, and the render can stop early.
+    func renderInStrips(_ image: CIImage, size: CGSize, halfFloat: Bool, colorSpace: CGColorSpace,
+                        rows: Int = 192, cancelled: () -> Bool = { false }) -> CGImage? {
+        let w = Int(size.width), h = Int(size.height)
+        guard w > 0, h > 0 else { return nil }
+        let bpp = halfFloat ? 8 : 4
+        let rowBytes = w * bpp
+        var data = Data(count: rowBytes * h)
+        var y0 = 0
+        while y0 < h {
+            if cancelled() { return nil }
+            let hh = min(rows, h - y0)
+            data.withUnsafeMutableBytes { buf in
+                guard let base = buf.baseAddress else { return }
+                // Bitmap rows run top-down; Core Image's y runs bottom-up.
+                context.render(image, toBitmap: base + y0 * rowBytes, rowBytes: rowBytes,
+                               bounds: CGRect(x: 0, y: h - y0 - hh, width: w, height: hh),
+                               format: halfFloat ? .RGBAh : .RGBA8, colorSpace: colorSpace)
+            }
+            y0 += hh
+        }
+        guard let provider = CGDataProvider(data: data as CFData) else { return nil }
+        let info: UInt32 = halfFloat
+            ? CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.floatComponents.rawValue | CGBitmapInfo.byteOrder16Little.rawValue
+            : CGImageAlphaInfo.premultipliedLast.rawValue
+        return CGImage(width: w, height: h, bitsPerComponent: halfFloat ? 16 : 8, bitsPerPixel: bpp * 8, bytesPerRow: rowBytes,
+                       space: colorSpace, bitmapInfo: CGBitmapInfo(rawValue: info), provider: provider,
+                       decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    }
+
     // MARK: - Sampling
 
     /// Average color (linear RGB) of a small square around a normalized point (top-left origin).
