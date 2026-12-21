@@ -240,7 +240,7 @@ enum Bench {
     /// The view zoomed to about 48 %: slider moves on the full photo vs. on a half-size copy.
     private static func zoomed(_ url: URL) {
         print("---- zoomed to 48 % ----")
-        guard let img = try? ImageLoader.load(url: url, preferred: .libRaw), let full = try? img.makeFull() else { return }
+        guard let img = try? ImageLoader.load(url: url, preferred: .libraw), let full = try? img.makeFull() else { return }
         let faces = Portrait.detect(Pipeline.rotatedAndStraightened(EditSettings(), img.proxy))
         var s = EditSettings()
         s.portrait.faces = faces
