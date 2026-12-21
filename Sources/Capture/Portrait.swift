@@ -431,9 +431,31 @@ enum Portrait {
                 .clampedToExtent().cropped(to: e)
         }
         let fw = (faces.map { CGFloat($0.box[2]) }.max() ?? 0.1) * size.width
-        let clamped = input.clampedToExtent()
-        func blur(_ r: CGFloat) -> CIImage {
-            clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.5, r)]).cropped(to: e)
+        // Work only around the faces (head and hair area plus room for the widest blur).
+        var region = CGRect.null
+        for f in faces {
+            let bw = CGFloat(f.box[2]) * size.width, bh = CGFloat(f.box[3]) * size.height
+            let r = CGRect(x: CGFloat(f.box[0]) * size.width - bw * 0.75 + e.minX - offset.x,
+                           y: CGFloat(f.box[1]) * size.height - bh * 0.1 + e.minY - offset.y,
+                           width: bw * 2.5, height: bh * 2.3)
+            region = region.union(r)
+        }
+        let work = region.insetBy(dx: -fw * 0.1, dy: -fw * 0.1).integral.intersection(e)
+        guard !work.isNull, work.width >= 4, work.height >= 4 else { return input }
+        let pad = work.insetBy(dx: -fw * 0.4, dy: -fw * 0.4).integral.intersection(e)
+        let clamped = input.cropped(to: pad).clampedToExtent()
+        // Wide blurs are done on a smaller copy (they are smooth anyway): much faster.
+        func blur(_ r: CGFloat, of src: CIImage? = nil) -> CIImage {
+            let s = src ?? clamped
+            let r = max(0.5, r)
+            let f = max(1, (r / 6).rounded(.down))
+            if f <= 1 {
+                return s.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r]).cropped(to: work)
+            }
+            return s.transformed(by: CGAffineTransform(scaleX: 1 / f, y: 1 / f))
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r / f])
+                .transformed(by: CGAffineTransform(scaleX: f, y: f))
+                .cropped(to: work)
         }
         let b1 = blur(fw * 0.004)   // fine texture kept above this size
         let b2 = blur(fw * 0.025)   // blotches
@@ -442,13 +464,15 @@ enum Portrait {
         // Hair: fine detail (thin strands) and how much fine detail there is around it.
         let bh = blur(fw * 0.012)
         var tex = bh
-        if p.hair > 0, let ak = absKernel, let d = ak.apply(extent: e, arguments: [input, bh]) {
-            tex = d.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: fw * 0.06]).cropped(to: e)
+        if p.hair > 0, let ak = absKernel,
+           let d = ak.apply(extent: pad, arguments: [clamped, clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.5, fw * 0.012)])]) {
+            tex = blur(fw * 0.06, of: d.clampedToExtent())
         }
         let skinP = CIVector(x: p.blemishes / 100, y: p.darkCircles / 100, z: p.evenSkin / 100 * 0.9, w: p.contour / 100)
         let eyeP = CIVector(x: p.irisLeft / 100, y: p.whitesLeft / 100, z: p.teeth / 100, w: p.hair / 100)
         let eyeQ = CIVector(x: p.irisRight / 100, y: p.whitesRight / 100, z: 0, w: 0)
-        return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
-                                              skinP, eyeP, eyeQ]) ?? input
+        guard let done = k.apply(extent: work, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
+                                                           skinP, eyeP, eyeQ]) else { return input }
+        return done.composited(over: input).cropped(to: e)
     }
 }
