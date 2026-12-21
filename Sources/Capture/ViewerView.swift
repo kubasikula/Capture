@@ -61,7 +61,7 @@ struct ViewerView: View {
                     let fit = fittedRect(imageSize: size, in: geo.size)
                     let rect = zoomedRect(fit: fit, imageSize: size, view: geo.size)
                     ZStack(alignment: .topLeading) {
-                        content(after: after, rect: rect)
+                        content(after: after, rect: rect, view: geo.size)
                         if let detail = model.detail, model.zoom != nil, !model.cropMode,
                            model.compareMode == .after, let r = detailViewRect(detail.region, in: rect) {
                             Image(decorative: detail.image, scale: 1)
@@ -290,14 +290,17 @@ struct ViewerView: View {
     }
 
     @ViewBuilder
-    private func content(after: CGImage, rect: CGRect) -> some View {
+    private func content(after: CGImage, rect: CGRect, view: CGSize) -> some View {
         let showBefore = model.compareMode == .before && !model.cropMode
         let main = (showBefore ? model.beforeImage : nil) ?? after
-        Image(decorative: main, scale: 1)
+        // Only the part that is on screen is drawn. Zoomed in, the whole photo would be a huge
+        // picture for the window to redraw on every slider move, which froze the sliders.
+        let part = visiblePart(main, rect: rect, view: view)
+        Image(decorative: part.image, scale: 1)
             .resizable()
             .interpolation(.high)
-            .frame(width: rect.width, height: rect.height)
-            .offset(x: rect.minX, y: rect.minY)
+            .frame(width: part.frame.width, height: part.frame.height)
+            .offset(x: part.frame.minX, y: part.frame.minY)
 
         if model.compareMode == .split, !model.cropMode, let before = model.beforeImage {
             // Before on the left side of the divider, after on the right.
@@ -313,6 +316,20 @@ struct ViewerView: View {
                 )
                 .offset(x: rect.minX, y: rect.minY)
         }
+    }
+
+    /// The piece of `image` that falls inside the window, and where to draw it.
+    private func visiblePart(_ image: CGImage, rect: CGRect, view: CGSize) -> (image: CGImage, frame: CGRect) {
+        let visible = rect.intersection(CGRect(origin: .zero, size: view).insetBy(dx: -2, dy: -2))
+        guard !visible.isNull, rect.width > 0, rect.height > 0,
+              visible.width < rect.width - 1 || visible.height < rect.height - 1 else { return (image, rect) }
+        let sx = CGFloat(image.width) / rect.width, sy = CGFloat(image.height) / rect.height
+        let px = CGRect(x: (visible.minX - rect.minX) * sx, y: (visible.minY - rect.minY) * sy,
+                        width: visible.width * sx, height: visible.height * sy)
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+        guard !px.isEmpty, let cropped = image.cropping(to: px) else { return (image, rect) }
+        return (cropped, CGRect(x: rect.minX + px.minX / sx, y: rect.minY + px.minY / sy,
+                                width: px.width / sx, height: px.height / sy))
     }
 
     private var zoomText: String {
