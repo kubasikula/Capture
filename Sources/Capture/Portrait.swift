@@ -369,6 +369,54 @@ enum Portrait {
     }
     """)
 
+    // MARK: - Kept result for the preview
+
+    private static var kept: (source: ObjectIdentifier, key: EditSettings, image: CIImage)?
+    private static let keptLock = NSLock()
+
+    /// The settings with everything that comes after the retouching set to defaults, so slider
+    /// moves in tone, color, detail and layers keep the stored result.
+    private static func cacheKey(_ s: EditSettings) -> EditSettings {
+        var k = s
+        let d = EditSettings()
+        k.wbKelvin = nil; k.wbTint = nil
+        k.exposure = d.exposure; k.contrast = d.contrast; k.brightness = d.brightness
+        k.saturation = d.saturation; k.vibrance = d.vibrance
+        k.highlights = d.highlights; k.shadows = d.shadows; k.whites = d.whites; k.blacks = d.blacks
+        k.levels = d.levels; k.curves = d.curves
+        k.clarityMethod = d.clarityMethod; k.clarity = d.clarity; k.structure = d.structure
+        k.dehaze = d.dehaze; k.hazeColor = d.hazeColor
+        k.vignette = d.vignette; k.vignetteMethod = d.vignetteMethod
+        k.baseCurve = d.baseCurve; k.colorBasic = d.colorBasic; k.colorAdvanced = d.colorAdvanced
+        k.skinTone = d.skinTone; k.colorBalance = d.colorBalance; k.blackWhite = d.blackWhite; k.normalize = d.normalize
+        k.sharpening = d.sharpening; k.sharpenRadius = d.sharpenRadius; k.sharpenThreshold = d.sharpenThreshold
+        k.haloSuppression = d.haloSuppression; k.noiseReduction = d.noiseReduction; k.nrDetails = d.nrDetails
+        k.nrColor = d.nrColor; k.nrSinglePixel = d.nrSinglePixel
+        k.grainType = d.grainType; k.grainImpact = d.grainImpact; k.grainSize = d.grainSize
+        k.moireAmount = d.moireAmount; k.moirePattern = d.moirePattern
+        k.layers = []
+        return k
+    }
+
+    /// Like `apply`, but the result is rendered once and reused while only later settings change.
+    static func applyCached(_ s: EditSettings, _ input: CIImage, source: CIImage) -> CIImage {
+        guard s.portrait.isActive else { return input }
+        let e = input.extent
+        guard max(e.width, e.height) <= 4000 else { return apply(s, input) }
+        let id = ObjectIdentifier(source)
+        let key = cacheKey(s)
+        keptLock.lock()
+        if let k = kept, k.source == id, k.key == key, k.image.extent == e { keptLock.unlock(); return k.image }
+        keptLock.unlock()
+        let out = apply(s, input)
+        let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
+        guard let cg = Renderer.shared.context.createCGImage(out, from: e, format: .RGBAh, colorSpace: space) else { return out }
+        let baked = CIImage(cgImage: cg, options: [.colorSpace: space])
+            .transformed(by: CGAffineTransform(translationX: e.minX, y: e.minY))
+        keptLock.lock(); kept = (id, key, baked); keptLock.unlock()
+        return baked
+    }
+
     /// Applies the retouching to `input` (the cropped photo), with faces placed via the crop.
     static func apply(_ s: EditSettings, _ input: CIImage) -> CIImage {
         let p = s.portrait
@@ -383,9 +431,31 @@ enum Portrait {
                 .clampedToExtent().cropped(to: e)
         }
         let fw = (faces.map { CGFloat($0.box[2]) }.max() ?? 0.1) * size.width
-        let clamped = input.clampedToExtent()
-        func blur(_ r: CGFloat) -> CIImage {
-            clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.5, r)]).cropped(to: e)
+        // Work only around the faces (head and hair area plus room for the widest blur).
+        var region = CGRect.null
+        for f in faces {
+            let bw = CGFloat(f.box[2]) * size.width, bh = CGFloat(f.box[3]) * size.height
+            let r = CGRect(x: CGFloat(f.box[0]) * size.width - bw * 0.75 + e.minX - offset.x,
+                           y: CGFloat(f.box[1]) * size.height - bh * 0.1 + e.minY - offset.y,
+                           width: bw * 2.5, height: bh * 2.3)
+            region = region.union(r)
+        }
+        let work = region.insetBy(dx: -fw * 0.1, dy: -fw * 0.1).integral.intersection(e)
+        guard !work.isNull, work.width >= 4, work.height >= 4 else { return input }
+        let pad = work.insetBy(dx: -fw * 0.4, dy: -fw * 0.4).integral.intersection(e)
+        let clamped = input.cropped(to: pad).clampedToExtent()
+        // Wide blurs are done on a smaller copy (they are smooth anyway): much faster.
+        func blur(_ r: CGFloat, of src: CIImage? = nil) -> CIImage {
+            let s = src ?? clamped
+            let r = max(0.5, r)
+            let f = max(1, (r / 6).rounded(.down))
+            if f <= 1 {
+                return s.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r]).cropped(to: work)
+            }
+            return s.transformed(by: CGAffineTransform(scaleX: 1 / f, y: 1 / f))
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: r / f])
+                .transformed(by: CGAffineTransform(scaleX: f, y: f))
+                .cropped(to: work)
         }
         let b1 = blur(fw * 0.004)   // fine texture kept above this size
         let b2 = blur(fw * 0.025)   // blotches
@@ -394,12 +464,15 @@ enum Portrait {
         // Hair: fine detail (thin strands) and how much fine detail there is around it.
         let bh = blur(fw * 0.012)
         var tex = bh
-        if p.hair > 0, let ak = absKernel, let d = ak.apply(extent: e, arguments: [input, bh]) {
-            tex = d.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: fw * 0.06]).cropped(to: e)
+        if p.hair > 0, let ak = absKernel,
+           let d = ak.apply(extent: pad, arguments: [clamped, clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.5, fw * 0.012)])]) {
+            tex = blur(fw * 0.06, of: d.clampedToExtent())
         }
         let skinP = CIVector(x: p.blemishes / 100, y: p.darkCircles / 100, z: p.evenSkin / 100 * 0.9, w: p.contour / 100)
         let eyeP = CIVector(x: p.irisLeft / 100, y: p.whitesLeft / 100, z: p.teeth / 100, w: p.hair / 100)
         let eyeQ = CIVector(x: p.irisRight / 100, y: p.whitesRight / 100, z: 0, w: 0)
+        // Over the whole photo (the masks are empty outside `work`, so pixels there stay as they are;
+        // compositing instead would lose photos whose alpha channel is not set).
         return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
                                               skinP, eyeP, eyeQ]) ?? input
     }
