@@ -314,6 +314,12 @@ enum Bench {
             _ = Renderer.shared.renderForDisplay(Pipeline.apply(ps, to: proxy, context: pctx))
             print(String(format: "%8.0f ms  preview with retouching, exposure slider move %d", Date().timeIntervalSince(t0) * 1000, i))
         }
+        for (i, v) in [20.0, 40.0, 60.0, 80.0].enumerated() {
+            ps.portrait.hair = v
+            let t0 = Date()
+            _ = Renderer.shared.renderForDisplay(Pipeline.apply(ps, to: proxy, context: pctx))
+            print(String(format: "%8.0f ms  preview, Hair Clean Up slider move %d", Date().timeIntervalSince(t0) * 1000, i))
+        }
         // All at 50, for the look of it.
         var all = base
         all.portrait.blemishes = 50; all.portrait.darkCircles = 50; all.portrait.evenSkin = 50
