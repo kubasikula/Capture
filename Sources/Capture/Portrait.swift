@@ -411,11 +411,16 @@ enum Portrait {
         c = mix(c, teethC, ma.b * bright);
 
         // Skin tone. Face skin = the face without eyes, brows and lips; body skin = the rest of the person.
-        float sl = capSkinLike(s.rgb);
+        // Skin = generally skin-colored AND close to this person's own skin color (not warm clothes, walls).
+        vec3 tgt = max(target.rgb, vec3(1e-5));
+        vec3 sc = max(s.rgb, vec3(0.0));
+        vec2 chS = sc.rg / max(sc.r + sc.g + sc.b, 1e-5);
+        vec2 chT = tgt.rg / (tgt.r + tgt.g + tgt.b);
+        float dch = length(chS - chT);
+        float sl = capSkinLike(s.rgb) * exp(-dch * dch / (2.0 * 0.035 * 0.035));
         float faceW = ma.r * sl;
         float bodyW = person.r * (1.0 - mc.b) * sl;
         // Uniformity: the skin's color moves toward the person's typical skin color, brightness stays.
-        vec3 tgt = max(target.rgb, vec3(1e-5));
         vec3 toned = tgt / max(capLum(tgt), 1e-5) * capLum(c);
         float uni = clamp(faceW * uniP.x + bodyW * uniP.y, 0.0, 1.0);
         c = mix(c, toned, uni * 0.85);
@@ -429,6 +434,9 @@ enum Portrait {
         return vec4(max(c, vec3(0.0)), s.a);
     }
     """)
+
+    /// The last skin target color (for the benchmark).
+    static var debugTarget: CIImage?
 
     static let personMaskID = UUID(uuidString: "7E57A1D0-0000-4000-8000-00000000BEEF")!
 
@@ -592,6 +600,7 @@ enum Portrait {
         }
         let (b1, b2, b3, b4, bh, tex) = (blurs[0], blurs[1], blurs[2], blurs[3], blurs[4], blurs[5])
         let target = blurs[6].clampedToExtent()
+        debugTarget = target
         // Body skin needs to know where the people are.
         var person = CIImage(color: .clear).cropped(to: e)
         if !p.toneBody.isNeutral, let png = p.personMask,
