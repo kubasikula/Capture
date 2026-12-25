@@ -418,7 +418,7 @@ enum Portrait {
         vec2 chS = sc.rg / max(sc.r + sc.g + sc.b, 1e-5);
         vec2 chT = tc.rg / (tc.r + tc.g + tc.b);
         float dch = length(chS - chT);
-        float sl = capSkinLike(s.rgb) * exp(-dch * dch / (2.0 * 0.05 * 0.05));
+        float sl = capSkinLike(s.rgb) * exp(-dch * dch / (2.0 * 0.07 * 0.07));
         float faceW = ma.r * sl;
         float bodyW = person.r * (1.0 - mc.b) * sl;
         // Uniformity: the skin's color moves toward the person's typical skin color, brightness stays.
@@ -427,7 +427,7 @@ enum Portrait {
         c = mix(c, toned, uni * 0.7);
         // Temperature, tint, saturation, lightness of the skin.
         vec4 tp = faceTone * faceW + bodyTone * bodyW;
-        c *= vec3(1.0 + 0.12 * tp.x, 1.0 - 0.10 * tp.y, 1.0 - 0.12 * tp.x);
+        c *= vec3(1.0 + 0.2 * tp.x, 1.0 - 0.15 * tp.y, 1.0 - 0.2 * tp.x);
         float lt = capLum(c);
         c = mix(vec3(lt), c, 1.0 + tp.z);
         c *= 1.0 + 0.35 * tp.w;
