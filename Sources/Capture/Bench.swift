@@ -348,6 +348,10 @@ enum Bench {
         }
         var base = EditSettings()
         base.portrait.faces = faces
+        let pt = Date()
+        base.portrait.personMask = AutoMask.compute(.people, image: Pipeline.rotatedAndStraightened(EditSettings(), proxy))
+        print(String(format: "%8.0f ms  person mask for body skin (%@)", Date().timeIntervalSince(pt) * 1000,
+                     base.portrait.personMask == nil ? "none" : "found"))
         let before = pixels(base)
         // Face box in bitmap rows (top-down).
         let fx0 = Int(face.box[0] * Double(w)), fx1 = Int((face.box[0] + face.box[2]) * Double(w))
@@ -356,7 +360,12 @@ enum Bench {
                                 ("dark circles", { $0.darkCircles = 100 }), ("even skin", { $0.evenSkin = 100 }),
                                 ("contour", { $0.contour = 100 }), ("hair", { $0.hair = 100 }),
                                 ("left iris", { $0.irisLeft = 100 }), ("right iris", { $0.irisRight = 100 }),
-                                ("eye whites", { $0.whitesLeft = 100; $0.whitesRight = 100 }), ("teeth", { $0.teeth = 100 })] {
+                                ("eye whites", { $0.whitesLeft = 100; $0.whitesRight = 100 }), ("teeth", { $0.teeth = 100 }),
+                                ("face uniformity", { $0.toneFace.uniformity = 100 }),
+                                ("face temperature", { $0.toneFace.temperature = 100 }),
+                                ("face lightness -", { $0.toneFace.lightness = -100 }),
+                                ("body saturation", { $0.toneBody.saturation = 100 }),
+                                ("body uniformity", { $0.toneBody.uniformity = 100 })] {
             var s = base
             change(&s.portrait)
             t = Date()

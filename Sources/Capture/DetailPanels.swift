@@ -154,6 +154,20 @@ struct PortraitSection: View {
     @EnvironmentObject var model: AppModel
     /// Which eye the Eyes sliders change: 0 both, 1 left, 2 right (as seen in the photo).
     @State private var eye = 0
+    /// Which skin the Skin Tone sliders change: 0 all, 1 face, 2 body.
+    @State private var skinScope = 0
+
+    private func toneBinding(_ key: WritableKeyPath<SkinTone, Double>) -> Binding<Double> {
+        Binding(
+            get: {
+                let p = model.settings.portrait
+                return skinScope == 2 ? p.toneBody[keyPath: key] : p.toneFace[keyPath: key]
+            },
+            set: { v in
+                if skinScope != 2 { model.settings.portrait.toneFace[keyPath: key] = v }
+                if skinScope != 1 { model.settings.portrait.toneBody[keyPath: key] = v }
+            })
+    }
 
     private func eyeBinding(_ left: WritableKeyPath<PortraitSettings, Double>,
                             _ right: WritableKeyPath<PortraitSettings, Double>) -> Binding<Double> {
@@ -202,14 +216,37 @@ struct PortraitSection: View {
                         format: "%.0f", resetValue: 0, onReset: nil, track: nil)
             Text("Teeth").font(.caption).foregroundColor(.secondary).padding(.top, 2)
             AdjustSlider(title: "Whiten", key: \.portrait.teeth, range: 0...100, format: "%.0f")
+            HStack {
+                Text("Skin Tone").font(.caption).foregroundColor(.secondary)
+                Spacer()
+                Picker("", selection: $skinScope) {
+                    Text("All").tag(0); Text("Face").tag(1); Text("Body").tag(2)
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(width: 150)
+            }
+            .padding(.top, 2)
+            ValueSlider(title: "Uniformity", value: toneBinding(\.uniformity), range: 0...100,
+                        format: "%.0f", resetValue: 0, onReset: nil, track: nil)
+            ValueSlider(title: "Temperature", value: toneBinding(\.temperature), range: -100...100,
+                        format: "%+.0f", resetValue: 0, onReset: nil, track: [.blue, .gray, .orange])
+            ValueSlider(title: "Tint", value: toneBinding(\.tint), range: -100...100,
+                        format: "%+.0f", resetValue: 0, onReset: nil, track: [.green, .gray, .pink])
+            ValueSlider(title: "Saturation", value: toneBinding(\.saturation), range: -100...100,
+                        format: "%+.0f", resetValue: 0, onReset: nil, track: nil)
+            ValueSlider(title: "Lightness", value: toneBinding(\.lightness), range: -100...100,
+                        format: "%+.0f", resetValue: 0, onReset: nil, track: nil)
         }
         .onAppear { model.detectFacesIfNeeded() }
         .onChange(of: model.selected) { _ in model.detectFacesIfNeeded() }
         .onChange(of: model.isLoading) { _ in model.detectFacesIfNeeded() }
         .onChange(of: model.settings.portrait.hasAdjustments) { _ in model.detectFacesIfNeeded() }
+        .onChange(of: model.settings.portrait.toneBody.isNeutral) { _ in model.detectFacesIfNeeded() }
     }
 
     private var status: String {
+        if model.portraitStatus.hasPrefix("Looking") { return model.portraitStatus }
         if !model.portraitStatus.isEmpty, model.settings.portrait.faces == nil { return model.portraitStatus }
         guard let faces = model.settings.portrait.faces else { return "Faces are found when you move a slider." }
         return faces.isEmpty ? "No face found." : faces.count == 1 ? "1 face found." : "\(faces.count) faces found."

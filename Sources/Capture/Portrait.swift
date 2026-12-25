@@ -23,6 +23,27 @@ struct PortraitFace: Codable, Hashable {
     }
 }
 
+/// Skin tone retouching for one scope (face or body).
+struct SkinTone: Codable, Equatable {
+    var uniformity: Double = 0      // 0...100, toward the person's typical skin color
+    var temperature: Double = 0     // -100...100
+    var tint: Double = 0            // -100...100 (+ magenta, - green)
+    var saturation: Double = 0      // -100...100
+    var lightness: Double = 0       // -100...100
+
+    init() {}
+    var isNeutral: Bool { uniformity == 0 && temperature == 0 && tint == 0 && saturation == 0 && lightness == 0 }
+
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        uniformity = (try? c.decode(Double.self, forKey: .uniformity)) ?? 0
+        temperature = (try? c.decode(Double.self, forKey: .temperature)) ?? 0
+        tint = (try? c.decode(Double.self, forKey: .tint)) ?? 0
+        saturation = (try? c.decode(Double.self, forKey: .saturation)) ?? 0
+        lightness = (try? c.decode(Double.self, forKey: .lightness)) ?? 0
+    }
+}
+
 /// Portrait retouching: skin, eyes, teeth. Faces are found once (offline, Apple Vision).
 struct PortraitSettings: Codable, Equatable {
     /// nil = faces not looked for yet.
@@ -40,17 +61,24 @@ struct PortraitSettings: Codable, Equatable {
     var whitesLeft: Double = 0
     var whitesRight: Double = 0
     var teeth: Double = 0           // 0...100
+    // Skin tone (face and body separately)
+    var toneFace = SkinTone()
+    var toneBody = SkinTone()
+    /// Where the people are (gray PNG of the rotated, uncropped photo), found when body skin is edited.
+    var personMask: Data? = nil
 
     init() {}
 
     var hasAdjustments: Bool {
         blemishes > 0 || darkCircles > 0 || evenSkin > 0 || contour > 0 || hair > 0
             || irisLeft > 0 || irisRight > 0 || whitesLeft > 0 || whitesRight > 0 || teeth > 0
+            || !toneFace.isNeutral || !toneBody.isNeutral
     }
     var isActive: Bool { hasAdjustments && (faces?.isEmpty == false) }
 
     enum CodingKeys: String, CodingKey {
         case faces, blemishes, darkCircles, evenSkin, contour, hair, irisLeft, irisRight, whitesLeft, whitesRight, teeth
+        case toneFace, toneBody, personMask
         case iris, eyeWhites  // version 0.1.43: both eyes together
     }
 
@@ -69,6 +97,9 @@ struct PortraitSettings: Codable, Equatable {
         whitesLeft = (try? c.decode(Double.self, forKey: .whitesLeft)) ?? whites
         whitesRight = (try? c.decode(Double.self, forKey: .whitesRight)) ?? whites
         teeth = (try? c.decode(Double.self, forKey: .teeth)) ?? 0
+        toneFace = (try? c.decode(SkinTone.self, forKey: .toneFace)) ?? SkinTone()
+        toneBody = (try? c.decode(SkinTone.self, forKey: .toneBody)) ?? SkinTone()
+        personMask = (try? c.decodeIfPresent(Data.self, forKey: .personMask)) ?? nil
     }
 
     func encode(to encoder: Encoder) throws {
@@ -79,6 +110,8 @@ struct PortraitSettings: Codable, Equatable {
         try c.encode(irisLeft, forKey: .irisLeft); try c.encode(irisRight, forKey: .irisRight)
         try c.encode(whitesLeft, forKey: .whitesLeft); try c.encode(whitesRight, forKey: .whitesRight)
         try c.encode(teeth, forKey: .teeth)
+        try c.encode(toneFace, forKey: .toneFace); try c.encode(toneBody, forKey: .toneBody)
+        try c.encodeIfPresent(personMask, forKey: .personMask)
     }
 }
 
@@ -118,7 +151,7 @@ enum Portrait {
 
     /// Two RGB mask images, 0...1, in the uncropped frame of size `mw` × `mh`:
     /// a = (skin, under the eyes, teeth), b = (left iris, left eye white, hair area),
-    /// c = (right iris, right eye white, 0). Left / right = as seen in the photo.
+    /// c = (right iris, right eye white, whole face area). Left / right = as seen in the photo.
     private struct Masks { let a: CIImage; let b: CIImage; let c: CIImage }
     private static var maskCache: (key: String, masks: Masks)?
     private static let lock = NSLock()
@@ -180,6 +213,14 @@ enum Portrait {
                     let ps = PortraitFace.points(brow).map(pt)
                     if ps.count >= 2 { c.setLineWidth(bw * 0.07); c.addLines(between: ps); c.strokePath() }
                 }
+            }
+        }
+        // The whole face (for Face Skin / Body Skin in Skin Tone), lips and eyes included.
+        let faceArea = layer { c in
+            for f in faces {
+                let bx = CGFloat(f.box[0]) * W, by = CGFloat(f.box[1]) * H
+                let bw = CGFloat(f.box[2]) * W, bh = CGFloat(f.box[3]) * H
+                c.fillEllipse(in: CGRect(x: bx - bw * 0.06, y: by - bh * 0.04, width: bw * 1.12, height: bh * 1.3))
             }
         }
         // Under the eyes: an ellipse below each eye.
@@ -276,7 +317,9 @@ enum Portrait {
               let bHair = image(zero, zero, hairArea)?.clampedToExtent()
                 .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.05]).cropped(to: rect),
               let c = image(iris(side: 1), whites(side: 1), zero)?.clampedToExtent()
-                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.005]).cropped(to: rect)
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.005]).cropped(to: rect),
+              let cFace = image(zero, zero, faceArea)?.clampedToExtent()
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: faceW * 0.035]).cropped(to: rect)
         else { return nil }
         let a = aTeeth.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: aSoft]).cropped(to: rect)
         // Render once so the blurs are not repeated on every slider move.
@@ -286,7 +329,8 @@ enum Portrait {
             return CIImage(cgImage: cg, options: [.colorSpace: NSNull()])
         }
         let bAll = bHair.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: b]).cropped(to: rect)
-        let m = Masks(a: baked(a), b: baked(bAll), c: baked(c))
+        let cAll = cFace.applyingFilter("CIAdditionCompositing", parameters: [kCIInputBackgroundImageKey: c]).cropped(to: rect)
+        let m = Masks(a: baked(a), b: baked(bAll), c: baked(cAll))
         lock.lock(); maskCache = (key, m); lock.unlock()
         return m
     }
@@ -295,9 +339,17 @@ enum Portrait {
 
     private static let kernel = CIColorKernel(source: """
     float capLum(vec3 c) { return dot(c, vec3(0.2126, 0.7152, 0.0722)); }
+    float capSkinLike(vec3 rgb) {
+        vec3 g = pow(max(rgb, vec3(0.0)), vec3(1.0 / 2.2));
+        float cb = 0.5 - 0.168736 * g.r - 0.331264 * g.g + 0.5 * g.b;
+        float cr = 0.5 + 0.5 * g.r - 0.418688 * g.g - 0.081312 * g.b;
+        return smoothstep(0.24, 0.30, cb) * (1.0 - smoothstep(0.50, 0.56, cb))
+             * smoothstep(0.49, 0.53, cr) * (1.0 - smoothstep(0.68, 0.74, cr));
+    }
     kernel vec4 capPortrait(__sample s, __sample b1, __sample b2, __sample b3, __sample b4,
                             __sample bh, __sample tex, __sample ma, __sample mb, __sample mc,
-                            vec4 skinP, vec4 eyeP, vec4 eyeQ) {
+                            __sample person, __sample target,
+                            vec4 skinP, vec4 eyeP, vec4 eyeQ, vec4 faceTone, vec4 bodyTone, vec2 uniP) {
         vec3 c = s.rgb;
 
         // Hair: loose thin strands stand out from a calm surrounding (skin, background).
@@ -358,7 +410,37 @@ enum Portrait {
         vec3 teethC = mix(c, vec3(l), 0.75 * eyeP.z) * (1.0 + 0.25 * eyeP.z);
         c = mix(c, teethC, ma.b * bright);
 
+        // Skin tone. Face skin = the face without eyes, brows and lips; body skin = the rest of the person.
+        float sl = capSkinLike(s.rgb);
+        float faceW = ma.r * sl;
+        float bodyW = person.r * (1.0 - mc.b) * sl;
+        // Uniformity: the skin's color moves toward the person's typical skin color, brightness stays.
+        vec3 tgt = max(target.rgb, vec3(1e-5));
+        vec3 toned = tgt / max(capLum(tgt), 1e-5) * capLum(c);
+        float uni = clamp(faceW * uniP.x + bodyW * uniP.y, 0.0, 1.0);
+        c = mix(c, toned, uni * 0.85);
+        // Temperature, tint, saturation, lightness of the skin.
+        vec4 tp = faceTone * faceW + bodyTone * bodyW;
+        c *= vec3(1.0 + 0.12 * tp.x, 1.0 - 0.10 * tp.y, 1.0 - 0.12 * tp.x);
+        float lt = capLum(c);
+        c = mix(vec3(lt), c, 1.0 + tp.z);
+        c *= 1.0 + 0.6 * tp.w;
+
         return vec4(max(c, vec3(0.0)), s.a);
+    }
+    """)
+
+    static let personMaskID = UUID(uuidString: "7E57A1D0-0000-4000-8000-00000000BEEF")!
+
+    private static let mulKernel = CIColorKernel(source: """
+    kernel vec4 capMulMask(__sample a, __sample m) {
+        return vec4(max(a.rgb, vec3(0.0)) * m.r, 1.0);
+    }
+    """)
+
+    private static let divideKernel = CIColorKernel(source: """
+    kernel vec4 capDivide(__sample a, __sample m) {
+        return vec4(a.rgb / max(m.r, 1e-4), 1.0);
     }
     """)
 
@@ -463,7 +545,21 @@ enum Portrait {
                let d = ak.apply(extent: pad, arguments: [clamped, clamped.applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: max(0.5, fw * 0.012)])]) {
                 tex = blur(fw * 0.06, of: d.clampedToExtent())
             }
-            return [b1, b2, b3, b4, bh, tex]
+            // The person's typical skin color: average of the face skin area (eyes and lips left out).
+            var target = CIImage(color: CIColor(red: 0.5, green: 0.35, blue: 0.28)).cropped(to: work)
+            let skinGray = place(m.a).applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 1, y: 0, z: 0, w: 0),
+                "inputBVector": CIVector(x: 1, y: 0, z: 0, w: 0), "inputAVector": CIVector(x: 0, y: 0, z: 0, w: 1),
+            ]).cropped(to: work)
+            // (A kernel, not compositing: some photos carry no alpha.)
+            let weighted = mulKernel?.apply(extent: work, arguments: [input, skinGray]) ?? skinGray
+            let ext = CIVector(cgRect: work)
+            let avgC = weighted.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: ext])
+            let avgM = skinGray.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: ext])
+            if let dk = divideKernel, let d = dk.apply(extent: avgC.extent, arguments: [avgC, avgM]) {
+                target = d.clampedToExtent().cropped(to: work)
+            }
+            return [b1, b2, b3, b4, bh, tex, target]
         }
         var blurs: [CIImage]
         if let source = source {
@@ -495,12 +591,23 @@ enum Portrait {
             blurs = makeBlurs()
         }
         let (b1, b2, b3, b4, bh, tex) = (blurs[0], blurs[1], blurs[2], blurs[3], blurs[4], blurs[5])
+        let target = blurs[6].clampedToExtent()
+        // Body skin needs to know where the people are.
+        var person = CIImage(color: .clear).cropped(to: e)
+        if !p.toneBody.isNeutral, let png = p.personMask,
+           let pm = AutoMask.image(png, id: Portrait.personMaskID, size: size) {
+            person = place(pm)
+        }
+        func tone(_ t: SkinTone) -> CIVector {
+            CIVector(x: t.temperature / 100, y: t.tint / 100, z: t.saturation / 100, w: t.lightness / 100)
+        }
         let skinP = CIVector(x: p.blemishes / 100, y: p.darkCircles / 100, z: p.evenSkin / 100 * 0.9, w: p.contour / 100)
         let eyeP = CIVector(x: p.irisLeft / 100, y: p.whitesLeft / 100, z: p.teeth / 100, w: p.hair / 100)
         let eyeQ = CIVector(x: p.irisRight / 100, y: p.whitesRight / 100, z: 0, w: 0)
         // Over the whole photo (the masks are empty outside `work`, so pixels there stay as they are;
         // compositing instead would lose photos whose alpha channel is not set).
         return k.apply(extent: e, arguments: [input, b1, b2, b3, b4, bh, tex, place(m.a), place(m.b), place(m.c),
-                                              skinP, eyeP, eyeQ]) ?? input
+                                              person, target, skinP, eyeP, eyeQ, tone(p.toneFace), tone(p.toneBody),
+                                              CIVector(x: p.toneFace.uniformity / 100, y: p.toneBody.uniformity / 100)]) ?? input
     }
 }
