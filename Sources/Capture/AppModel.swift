@@ -2,6 +2,8 @@ import Foundation
 import SwiftUI
 import AppKit
 import CoreImage
+import ImageIO
+import UniformTypeIdentifiers
 
 enum PickMode: Equatable {
     case none
@@ -830,6 +832,7 @@ final class AppModel: ObservableObject {
         s.straighten = settings.straighten
         s.crop = settings.crop
         s.portrait.faces = settings.portrait.faces  // faces belong to this photo
+        s.portrait.personMask = settings.portrait.personMask
         settings = s
         detectFacesIfNeeded()
     }
@@ -1269,22 +1272,29 @@ final class AppModel: ObservableObject {
     /// Looks for faces (once per photo) so the Portrait sliders know where to work.
     func detectFacesIfNeeded(force: Bool = false) {
         guard let loaded = loaded, let photo = selected else { return }
-        guard force || (settings.portrait.faces == nil && settings.portrait.hasAdjustments), detectingFaces != photo else { return }
+        let p = settings.portrait
+        let needFaces = force || (p.faces == nil && p.hasAdjustments)
+        // Body skin (Skin Tone) also needs to know where the people are.
+        let needPeople = !p.toneBody.isNeutral && (p.personMask == nil || force)
+        guard needFaces || needPeople, detectingFaces != photo else { return }
         var s = settings
         s.crop = .full
         let proxy = loaded.proxy, lens = loaded.context.lens
         detectingFaces = photo
-        portraitStatus = "Looking for faces…"
+        portraitStatus = needFaces ? "Looking for faces…" : "Looking for people…"
         renderQueue.async { [weak self] in
             let geo = Pipeline.rotatedAndStraightened(s, proxy, lens: lens)
-            let faces = Portrait.detect(geo)
+            let faces = needFaces ? Portrait.detect(geo) : nil
+            let people = needPeople ? AutoMask.compute(.people, image: geo) : nil
             DispatchQueue.main.async {
                 guard let self = self else { return }
                 if self.detectingFaces == photo { self.detectingFaces = nil }
                 guard self.selected == photo else { return }
-                self.settings.portrait.faces = faces
-                self.portraitStatus = faces.isEmpty ? "No face found." :
-                    faces.count == 1 ? "1 face found." : "\(faces.count) faces found."
+                if let faces = faces { self.settings.portrait.faces = faces }
+                if let people = people { self.settings.portrait.personMask = people }
+                let n = self.settings.portrait.faces?.count ?? 0
+                self.portraitStatus = n == 0 ? "No face found." : n == 1 ? "1 face found." : "\(n) faces found."
+                if needPeople && people == nil { self.portraitStatus += " No body skin found." }
             }
         }
     }
@@ -1713,6 +1723,49 @@ final class AppModel: ObservableObject {
     }
 
     // MARK: - Export
+
+    /// Expected size of the exported file: the on-screen picture is encoded the same way
+    /// and the result scaled to the export's pixel count.
+    func estimateExportSize(_ o: ExportOptions, done: @escaping (String) -> Void) {
+        guard let after = afterImage, let loaded = loaded else { done("not available"); return }
+        let proxyLong = max(loaded.proxy.extent.width, loaded.proxy.extent.height)
+        let fullLong = loaded.context.fullLongSide > 0 ? CGFloat(loaded.context.fullLongSide) : proxyLong
+        let k = fullLong / max(1, proxyLong)
+        // The picture on screen is the edited photo (cropped) at preview size.
+        var w = CGFloat(after.width) * k, h = CGFloat(after.height) * k
+        if o.limitSize {
+            let sc = min(1, CGFloat(o.longSide) / max(w, h))
+            w *= sc; h *= sc
+        }
+        let outW = Int(w.rounded()), outH = Int(h.rounded())
+        DispatchQueue.global(qos: .userInitiated).async {
+            let data = NSMutableData()
+            let type: UTType = o.format == .jpeg ? .jpeg : .tiff
+            var text = ""
+            if let dest = CGImageDestinationCreateWithData(data, type.identifier as CFString, 1, nil) {
+                var props: [CFString: Any] = [:]
+                if o.format == .jpeg {
+                    props[kCGImageDestinationLossyCompressionQuality] = o.quality / 100
+                } else {
+                    props[kCGImagePropertyTIFFDictionary] = [kCGImagePropertyTIFFCompression: 5]
+                }
+                CGImageDestinationAddImage(dest, after, props as CFDictionary)
+                if CGImageDestinationFinalize(dest) {
+                    let previewPixels = Double(after.width * after.height)
+                    let outPixels = Double(outW * outH)
+                    var perPixel = Double(data.length) / max(1, previewPixels)
+                    // A larger JPEG holds less detail per pixel, so it compresses a little better.
+                    if o.format == .jpeg, outPixels > previewPixels { perPixel *= pow(previewPixels / outPixels, 0.2) }
+                    var bytes = perPixel * outPixels
+                    if o.format == .tiff16 { bytes *= 2 }  // twice the data per pixel
+                    let f = ByteCountFormatter()
+                    f.countStyle = .file
+                    text = "About \(f.string(fromByteCount: Int64(bytes))) · \(outW) × \(outH) px"
+                }
+            }
+            DispatchQueue.main.async { done(text) }
+        }
+    }
 
     func export(options: ExportOptions) {
         guard let loaded = loaded, let source = selected else { return }

@@ -348,6 +348,31 @@ enum Bench {
         }
         var base = EditSettings()
         base.portrait.faces = faces
+        // Skin target vs. the plain average color of the middle of the face.
+        do {
+            var ts = base
+            ts.portrait.toneFace.uniformity = 50
+            _ = Portrait.apply(ts, Pipeline.geometry(ts, proxy))
+            var px = [Float](repeating: 0, count: 4)
+            if let tg = Portrait.debugTarget {
+                Renderer.shared.context.render(tg, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                               format: .RGBAf, colorSpace: nil)
+            }
+            let g = Pipeline.geometry(ts, proxy)
+            let ge = g.extent
+            let fr = CGRect(x: ge.minX + CGFloat(face.box[0] + face.box[2] * 0.3) * ge.width,
+                            y: ge.minY + CGFloat(face.box[1] + face.box[3] * 0.2) * ge.height,
+                            width: CGFloat(face.box[2] * 0.4) * ge.width, height: CGFloat(face.box[3] * 0.3) * ge.height).integral
+            var avg = [Float](repeating: 0, count: 4)
+            let a = g.applyingFilter("CIAreaAverage", parameters: [kCIInputExtentKey: CIVector(cgRect: fr)])
+            Renderer.shared.context.render(a, toBitmap: &avg, rowBytes: 16, bounds: a.extent, format: .RGBAf, colorSpace: nil)
+            print(String(format: "    skin target %.3f %.3f %.3f, face middle average %.3f %.3f %.3f",
+                         px[0], px[1], px[2], avg[0], avg[1], avg[2]))
+        }
+        let pt = Date()
+        base.portrait.personMask = AutoMask.compute(.people, image: Pipeline.rotatedAndStraightened(EditSettings(), proxy))
+        print(String(format: "%8.0f ms  person mask for body skin (%@)", Date().timeIntervalSince(pt) * 1000,
+                     base.portrait.personMask == nil ? "none" : "found"))
         let before = pixels(base)
         // Face box in bitmap rows (top-down).
         let fx0 = Int(face.box[0] * Double(w)), fx1 = Int((face.box[0] + face.box[2]) * Double(w))
@@ -356,7 +381,12 @@ enum Bench {
                                 ("dark circles", { $0.darkCircles = 100 }), ("even skin", { $0.evenSkin = 100 }),
                                 ("contour", { $0.contour = 100 }), ("hair", { $0.hair = 100 }),
                                 ("left iris", { $0.irisLeft = 100 }), ("right iris", { $0.irisRight = 100 }),
-                                ("eye whites", { $0.whitesLeft = 100; $0.whitesRight = 100 }), ("teeth", { $0.teeth = 100 })] {
+                                ("eye whites", { $0.whitesLeft = 100; $0.whitesRight = 100 }), ("teeth", { $0.teeth = 100 }),
+                                ("face uniformity", { $0.toneFace.uniformity = 100 }),
+                                ("face temperature", { $0.toneFace.temperature = 100 }),
+                                ("face lightness -", { $0.toneFace.lightness = -100 }),
+                                ("body saturation", { $0.toneBody.saturation = 100 }),
+                                ("body uniformity", { $0.toneBody.uniformity = 100 })] {
             var s = base
             change(&s.portrait)
             t = Date()
