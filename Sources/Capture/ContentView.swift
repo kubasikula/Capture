@@ -41,7 +41,7 @@ struct ContentView: View {
                 Button { model.showOpenPanel() } label: {
                     Label("Open", systemImage: "folder")
                 }
-                .help("Open a folder or photo (⌘O)")
+                .help("Open a folder, or import only the photos you select (⌘O)")
             }
             ToolbarItemGroup(placement: .principal) {
                 Picker("Compare", selection: $model.compareMode) {

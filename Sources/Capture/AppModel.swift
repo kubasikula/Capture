@@ -118,6 +118,8 @@ final class AppModel: ObservableObject {
     private var lastDetailRequest: DetailRequest?
     private var detailWork: DispatchWorkItem?
     private var detailGeneration = 0
+    /// Generation of the zoomed view on screen; a quick view may show even if a newer one is on its way.
+    private var detailShownGeneration = 0
     private var fullImage: (url: URL, image: CIImage)?
     // Below the photo being opened, so a full-resolution decode never slows down opening.
     private let detailQueue = DispatchQueue(label: "capture.detail", qos: .utility)
@@ -272,10 +274,20 @@ final class AppModel: ObservableObject {
             guard event.type == .keyDown else { return event }
             return self.handleShortcut(event) ? nil : event
         }
-        if let path = UserDefaults.standard.string(forKey: "lastFolder") {
+        // Start where the user left off: the last album or folder, on the last photo.
+        let d = UserDefaults.standard
+        let lastPhoto = d.string(forKey: "lastPhoto").map { URL(fileURLWithPath: $0) }
+            .flatMap { FileManager.default.fileExists(atPath: $0.path) ? $0 : nil }
+        if let idString = d.string(forKey: "lastAlbum"), let id = UUID(uuidString: idString),
+           let album = LibraryStore.shared.albums.first(where: { $0.id == id }) {
+            openAlbum(album, select: lastPhoto.flatMap { album.paths.contains($0.path) ? $0 : nil })
+        } else if let path = d.string(forKey: "lastFolder") {
             let url = URL(fileURLWithPath: path, isDirectory: true)
             if FileManager.default.fileExists(atPath: url.path) {
-                setFolder(url, select: nil)
+                let inFolder = lastPhoto.flatMap {
+                    $0.deletingLastPathComponent().standardizedFileURL.path == url.standardizedFileURL.path ? $0 : nil
+                }
+                setFolder(url, select: inFolder)
             }
         }
     }
@@ -411,16 +423,47 @@ final class AppModel: ObservableObject {
         let panel = NSOpenPanel()
         panel.canChooseFiles = true
         panel.canChooseDirectories = true
-        panel.allowsMultipleSelection = false
-        panel.message = "Choose a folder of photos or a single photo"
-        panel.prompt = "Open"
-        guard panel.runModal() == .OK, let url = panel.url else { return }
-        var isDir: ObjCBool = false
-        FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
-        if isDir.boolValue {
-            setFolder(url, select: nil)
-        } else {
-            setFolder(url.deletingLastPathComponent(), select: url)
+        panel.allowsMultipleSelection = true
+        panel.message = "Choose a whole folder, or select only the photos you want (⌘-click, Shift-click)"
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importChosen(panel.urls)
+    }
+
+    /// Import Photos…: only the photos picked one by one.
+    func showImportPhotosPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = false
+        panel.allowsMultipleSelection = true
+        panel.allowedFileTypes = Array(ImageLoader.rawExtensions.union(ImageLoader.bitmapExtensions))
+        panel.message = "Select the photos to import (⌘-click to pick several, ⌘A for all)"
+        panel.prompt = "Import"
+        guard panel.runModal() == .OK, !panel.urls.isEmpty else { return }
+        importChosen(panel.urls)
+    }
+
+    /// A folder opens as a folder. Chosen photos go into a new album of their own, so the
+    /// browser shows just them and not everything else in their folder.
+    private func importChosen(_ urls: [URL]) {
+        var folders: [URL] = [], photos: [URL] = []
+        for url in urls {
+            var isDir: ObjCBool = false
+            FileManager.default.fileExists(atPath: url.path, isDirectory: &isDir)
+            if isDir.boolValue { folders.append(url) } else if ImageLoader.isSupported(url) { photos.append(url) }
+        }
+        if photos.isEmpty {
+            for f in folders.dropFirst() { LibraryStore.shared.addFolder(f) }
+            if let f = folders.first { setFolder(f, select: nil) }
+            return
+        }
+        let df = DateFormatter()
+        df.dateFormat = "d.M.yyyy HH:mm"
+        let base = photos[0].deletingLastPathComponent().lastPathComponent
+        let album = LibraryStore.shared.createAlbum(named: "\(base) – \(df.string(from: Date()))")
+        LibraryStore.shared.add(photos, to: album.id)
+        if let a = LibraryStore.shared.albums.first(where: { $0.id == album.id }) {
+            openAlbum(a, select: photos.sorted { $0.lastPathComponent.localizedStandardCompare($1.lastPathComponent) == .orderedAscending }.first)
         }
     }
 
@@ -428,18 +471,20 @@ final class AppModel: ObservableObject {
         folder = url
         source = .folder(url)
         UserDefaults.standard.set(url.path, forKey: "lastFolder")
+        UserDefaults.standard.removeObject(forKey: "lastAlbum")
         LibraryStore.shared.addFolder(url)
         let contents = (try? FileManager.default.contentsOfDirectory(
             at: url, includingPropertiesForKeys: nil, options: [.skipsHiddenFiles])) ?? []
         setSourceFiles(contents.filter(ImageLoader.isSupported), select: file)
     }
 
-    func openAlbum(_ album: Album) {
+    func openAlbum(_ album: Album, select file: URL? = nil) {
         folder = nil
         source = .album(album.id)
+        UserDefaults.standard.set(album.id.uuidString, forKey: "lastAlbum")
         let urls = album.paths.map { URL(fileURLWithPath: $0) }
             .filter { FileManager.default.fileExists(atPath: $0.path) }
-        setSourceFiles(urls, select: nil)
+        setSourceFiles(urls, select: file)
     }
 
     private func setSourceFiles(_ urls: [URL], select file: URL?) {
@@ -552,6 +597,7 @@ final class AppModel: ObservableObject {
         if !force && url == selected && loaded != nil { return }
         flushSave()
         selected = url
+        UserDefaults.standard.set(url.path, forKey: "lastPhoto")
         errorMessage = nil
         cropMode = false
         loaded = nil
@@ -1412,8 +1458,11 @@ final class AppModel: ObservableObject {
                 if let r = rangeView { img = ColorCube.rangeView(r, img) }
                 img = Pipeline.toOrigin(img)
                 // In strips: stops as soon as a newer view is wanted, and leaves the GPU free in between.
+                // While a slider moves (quick), every view is finished and shown, so the photo follows the
+                // slider. The sharp view stops as soon as a newer one is wanted.
                 let cg = Renderer.shared.renderInStrips(img, size: request.pixels, halfFloat: false,
                                                         colorSpace: Renderer.shared.displaySpace) {
+                    if quick { return false }
                     var newer = false
                     DispatchQueue.main.sync { newer = gen != self.detailGeneration }
                     return newer
@@ -1422,7 +1471,8 @@ final class AppModel: ObservableObject {
                 DispatchQueue.main.async {
                     if wasQuick { self.timingZoomQuick = took } else { self.timingZoomSharp = took }
                     self.updateEditTiming()
-                    guard gen == self.detailGeneration, let cg = cg else { return }
+                    guard let cg = cg, quick ? gen > self.detailShownGeneration : gen == self.detailGeneration else { return }
+                    self.detailShownGeneration = gen
                     self.detail = (cg, request.region)
                     if wasQuick {
                         // Sharp version once the slider has rested a moment.

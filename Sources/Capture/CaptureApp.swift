@@ -38,8 +38,10 @@ struct CaptureApp: App {
         }
         .commands {
             CommandGroup(replacing: .newItem) {
-                Button("Open…") { model.showOpenPanel() }
+                Button("Open Folder or Photos…") { model.showOpenPanel() }
                     .keyboardShortcut("o", modifiers: .command)
+                Button("Import Photos…") { model.showImportPhotosPanel() }
+                    .keyboardShortcut("i", modifiers: [.command, .shift])
             }
             CommandGroup(after: .newItem) {
                 Button("Export…") { model.showExport = true }
