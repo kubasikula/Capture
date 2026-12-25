@@ -1727,7 +1727,7 @@ final class AppModel: ObservableObject {
     /// Expected size of the exported file: the on-screen picture is encoded the same way
     /// and the result scaled to the export's pixel count.
     func estimateExportSize(_ o: ExportOptions, done: @escaping (String) -> Void) {
-        guard let after = afterImage, let loaded = loaded else { done(""); return }
+        guard let after = afterImage, let loaded = loaded else { done("not available"); return }
         let proxyLong = max(loaded.proxy.extent.width, loaded.proxy.extent.height)
         let fullLong = loaded.context.fullLongSide > 0 ? CGFloat(loaded.context.fullLongSide) : proxyLong
         let k = fullLong / max(1, proxyLong)
