@@ -413,23 +413,24 @@ enum Portrait {
         // Skin tone. Face skin = the face without eyes, brows and lips; body skin = the rest of the person.
         // Skin = generally skin-colored AND close to this person's own skin color (not warm clothes, walls).
         vec3 tgt = max(target.rgb, vec3(1e-5));
-        vec3 sc = max(s.rgb, vec3(0.0));
+        vec3 sc = sqrt(max(s.rgb, vec3(0.0)));
+        vec3 tc = sqrt(tgt);
         vec2 chS = sc.rg / max(sc.r + sc.g + sc.b, 1e-5);
-        vec2 chT = tgt.rg / (tgt.r + tgt.g + tgt.b);
+        vec2 chT = tc.rg / (tc.r + tc.g + tc.b);
         float dch = length(chS - chT);
-        float sl = capSkinLike(s.rgb) * exp(-dch * dch / (2.0 * 0.035 * 0.035));
+        float sl = capSkinLike(s.rgb) * exp(-dch * dch / (2.0 * 0.05 * 0.05));
         float faceW = ma.r * sl;
         float bodyW = person.r * (1.0 - mc.b) * sl;
         // Uniformity: the skin's color moves toward the person's typical skin color, brightness stays.
         vec3 toned = tgt / max(capLum(tgt), 1e-5) * capLum(c);
         float uni = clamp(faceW * uniP.x + bodyW * uniP.y, 0.0, 1.0);
-        c = mix(c, toned, uni * 0.85);
+        c = mix(c, toned, uni * 0.7);
         // Temperature, tint, saturation, lightness of the skin.
         vec4 tp = faceTone * faceW + bodyTone * bodyW;
         c *= vec3(1.0 + 0.12 * tp.x, 1.0 - 0.10 * tp.y, 1.0 - 0.12 * tp.x);
         float lt = capLum(c);
         c = mix(vec3(lt), c, 1.0 + tp.z);
-        c *= 1.0 + 0.6 * tp.w;
+        c *= 1.0 + 0.35 * tp.w;
 
         return vec4(max(c, vec3(0.0)), s.a);
     }
