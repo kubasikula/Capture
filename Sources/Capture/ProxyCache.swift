@@ -130,9 +130,20 @@ enum ProxyCache {
         if !FileManager.default.fileExists(atPath: files(k).pixels.path), let o = otherEntry(url, preferred: preferred) { k = o }
         let f = files(k)
         guard let metaData = try? Data(contentsOf: f.meta),
-              let meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version
+              var meta = try? JSONDecoder().decode(Meta.self, from: metaData), meta.version == version
         else { return nil }
         step("index")
+        // Previews saved before LibRaw read the camera's white balance have the 5500 K default:
+        // read it from the file header once and remember it.
+        if meta.engine == RawEngine.libraw.rawValue, meta.kelvin == 5500, meta.tint == 0,
+           let wb = LibRawDecoder.asShotWhiteBalance(url: url) {
+            meta.kelvin = wb.kelvin
+            meta.tint = wb.tint
+            if let data = try? JSONEncoder().encode(meta) {
+                ioLock.lock(); try? data.write(to: f.meta, options: .atomic); ioLock.unlock()
+            }
+            step("camera white balance")
+        }
         guard let packed = try? Data(contentsOf: f.pixels) else { return nil }
         step(String(format: "read %.0f MB", Double(packed.count) / 1_048_576))
         let w = meta.width, h = meta.height

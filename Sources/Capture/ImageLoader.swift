@@ -216,10 +216,13 @@ enum ImageLoader {
                     errors.append("Apple RAW could not decode this file.")
                 case .libraw:
                     do {
+                        var wb: (kelvin: Double, tint: Double)?
                         let (preview, native) = try LibRawDecoder.decode(url: url, preview: true,
-                                                                         proxyMaxSide: Int(maxSide), cancel: cancel)
+                                                                         proxyMaxSide: Int(maxSide), cancel: cancel,
+                                                                         asShot: { wb = $0 })
                         let proxy = toOrigin(preview)
-                        let ctx = RenderContext(autoHaze: Renderer.shared.estimateHaze(proxy),
+                        let ctx = RenderContext(asShotKelvin: wb?.kelvin ?? 5500, asShotTint: wb?.tint ?? 0,
+                                                autoHaze: Renderer.shared.estimateHaze(proxy),
                                                 fullLongSide: Double(max(native.width, native.height)))
                         return LoadedImage(url: url, proxy: proxy, engine: RawEngine.libraw.rawValue,
                                            pixelSize: native, context: ctx) {
