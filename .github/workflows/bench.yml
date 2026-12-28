@@ -9,10 +9,13 @@ on:
       arch:
         description: x86_64 (Intel runner) or arm64 (Apple silicon runner, when Intel ones are busy)
         default: x86_64
+      runner:
+        description: Runner label (macos-15-intel for x86_64; macos-15 or macos-26 for arm64)
+        default: macos-15-intel
 
 jobs:
   bench:
-    runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
+    runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
