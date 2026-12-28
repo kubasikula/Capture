@@ -12,7 +12,7 @@ on:
 
 jobs:
   bench:
-    runs-on: ${{ inputs.arch == 'linux' && 'ubuntu-latest' || (inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel') }}
+    runs-on: ${{ inputs.arch == 'arm64' && 'macos-15' || 'macos-15-intel' }}
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v6
