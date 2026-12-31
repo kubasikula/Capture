@@ -53,6 +53,22 @@ enum Bench {
             lap("Apple CIRAWFilter: cannot open this file")
         }
 
+        // As-shot white balance: LibRaw (camera multipliers + matrix) vs. Apple's own reading.
+        do {
+            let lr = LibRawDecoder.asShotWhiteBalance(url: url)
+            lap(String(format: "white balance from LibRaw header: %.0f K, tint %.1f", lr?.kelvin ?? 0, lr?.tint ?? 0))
+            if let f = CIRAWFilter(imageURL: url) {
+                print(String(format: "  white balance from Apple RAW: %.0f K, tint %.1f", f.neutralTemperature, f.neutralTint))
+            }
+            // Sanity: D65 should be about 6504 K, tint ~0; a point above the black-body line is green (tint -).
+            if let d65 = ColorTemperature.kelvinAndTint(x: 0.31271, y: 0.32902),
+               let a = ColorTemperature.kelvinAndTint(x: 0.44757, y: 0.40745),
+               let g = ColorTemperature.kelvinAndTint(x: 0.31271, y: 0.34) {
+                print(String(format: "  check: D65 %.0f K tint %.1f, illuminant A %.0f K tint %.1f, greenish %.0f K tint %.1f",
+                             d65.kelvin, d65.tint, a.kelvin, a.tint, g.kelvin, g.tint))
+            }
+        }
+
         // LibRaw
         LibRawDecoder.trace = { lap("  " + $0) }
         do {
