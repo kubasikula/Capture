@@ -116,17 +116,18 @@ struct AdjustmentsPanel: View {
     // MARK: - Pages (sections can be reordered by dragging their title)
 
     /// Sections that always edit the Background, also while a layer is selected.
-    static let backgroundOnly: Set<String> = ["base", "spots", "navigator", "focus", "settings", "layers", "portrait"]
+    static let backgroundOnly: Set<String> = ["styles", "base", "spots", "navigator", "focus", "settings", "layers", "portrait"]
 
     static let defaultOrder: [AdjustPage: [String]] = [
         .lens: ["lensCorrection", "purple", "crop", "rotation", "keystone", "grid"],
-        .color: ["layers", "base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
+        .color: ["styles", "layers", "base", "wb", "colorEditor", "colorBalance", "bw", "normalize"],
         .exposure: ["layers", "exposure", "hdr", "levels", "curve", "clarity", "dehaze", "vignette"],
         .details: ["navigator", "focus", "layers", "sharpening", "noise", "grain", "spots", "portrait", "moire", "settings"],
     ]
 
     @ViewBuilder private func section(_ id: String) -> some View {
         switch id {
+        case "styles": StylesSection()
         case "base": BaseCharacteristicsSection()
         case "wb": whiteBalance
         case "colorEditor": ColorEditorSection()
@@ -337,6 +338,11 @@ struct AdjustmentsPanel: View {
                 histogram: curveHistogram
             )
             .frame(height: 230)
+            .overlay(CurvePointerLine(hover: model.hover, channel: curveChannel,
+                                      points: model.target.curves[curveChannel], readout: false)
+                        .allowsHitTesting(false))
+            CurvePointerLine(hover: model.hover, channel: curveChannel,
+                             points: model.target.curves[curveChannel], readout: true)
             Text("Click to add a point. Double-click a point or drag it out to remove it. Hold ⌥ for fine moves.")
                 .font(.caption2)
                 .foregroundColor(.secondary)
@@ -724,5 +730,61 @@ extension EnvironmentValues {
     var editsBackground: Bool {
         get { self[EditsBackgroundKey.self] }
         set { self[EditsBackgroundKey.self] = newValue }
+    }
+}
+
+
+/// Where the spot under the mouse pointer in the photo sits on the curve: a vertical line at its
+/// input value, or (readout) the Input / Output numbers. Watches only the pointer, so moving the
+/// mouse does not redraw the panel.
+struct CurvePointerLine: View {
+    @ObservedObject var hover: HoverModel
+    let channel: CurveChannel
+    let points: [CurvePoint]
+    let readout: Bool
+
+    /// The photo shows the curve's output; find the input that gives it (the curve is searched, not assumed straight).
+    private var values: (input: Double, output: Double)? {
+        guard let c = hover.rgb else { return nil }
+        let out: Double
+        switch channel {
+        case .rgb, .luma: out = Double(hover.luma ?? 0) / 255
+        case .red: out = Double(c.r) / 255
+        case .green: out = Double(c.g) / 255
+        case .blue: out = Double(c.b) / 255
+        }
+        let spline = CurveSpline(points)
+        var best = out, bestErr = Double.greatestFiniteMagnitude
+        for i in 0...255 {
+            let x = Double(i) / 255
+            let e = abs(min(1, max(0, spline.value(at: x))) - out)
+            // Among equal matches keep the one nearest the output value (flat curve parts).
+            if e < bestErr - 1e-9 || (abs(e - bestErr) <= 1e-9 && abs(x - out) < abs(best - out)) { bestErr = e; best = x }
+        }
+        return (best, out)
+    }
+
+    var body: some View {
+        let v = values
+        if readout {
+            HStack(spacing: 18) {
+                Text("Input: " + (v.map { String(Int(($0.input * 255).rounded())) } ?? "–"))
+                Text("Output: " + (v.map { String(Int(($0.output * 255).rounded())) } ?? "–"))
+                Spacer()
+            }
+            .font(.caption.monospacedDigit())
+            .foregroundColor(.secondary)
+        } else {
+            GeometryReader { geo in
+                if let v = v {
+                    Path { p in
+                        let x = CGFloat(v.input) * geo.size.width
+                        p.move(to: CGPoint(x: x, y: 0))
+                        p.addLine(to: CGPoint(x: x, y: geo.size.height))
+                    }
+                    .stroke(Color.orange, lineWidth: 1)
+                }
+            }
+        }
     }
 }

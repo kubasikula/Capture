@@ -1,4 +1,5 @@
 import SwiftUI
+import AppKit
 
 enum CropAspect: String, CaseIterable, Identifiable {
     case free = "Free"
@@ -88,7 +89,7 @@ struct CropOverlay: View {
                 GridLines(rect: followCrop ? r : imageRect)
             }
 
-            Text("Drag the corners · Enter crops the photo · Esc cancels")
+            Text("Drag the corners or sides · Enter crops the photo · Esc cancels")
                 .font(.caption)
                 .padding(.horizontal, 10).padding(.vertical, 5)
                 .background(.ultraThinMaterial, in: Capsule())
@@ -103,6 +104,9 @@ struct CropOverlay: View {
                 .offset(x: r.minX, y: r.minY)
                 .gesture(moveGesture)
 
+            ForEach(0..<4, id: \.self) { side in
+                edgeHandle(side: side, in: r)
+            }
             ForEach(0..<4, id: \.self) { corner in
                 handle(corner: corner, in: r)
             }
@@ -118,6 +122,72 @@ struct CropOverlay: View {
             .overlay(Rectangle().stroke(Color.black.opacity(0.5), lineWidth: 1))
             .position(x: x, y: y)
             .gesture(cornerGesture(corner))
+    }
+
+    /// Side handles: 0 top, 1 bottom, 2 left, 3 right. A wide invisible strip along the whole side
+    /// is draggable; a short white bar in the middle shows where.
+    private func edgeHandle(side: Int, in r: CGRect) -> some View {
+        let horizontal = side < 2
+        let x = horizontal ? r.midX : (side == 2 ? r.minX : r.maxX)
+        let y = horizontal ? (side == 0 ? r.minY : r.maxY) : r.midY
+        let stripLong = max(0, (horizontal ? r.width : r.height) - 28)
+        return ZStack {
+            Rectangle()
+                .fill(Color.white.opacity(0.001))
+                .frame(width: horizontal ? stripLong : 14, height: horizontal ? 14 : stripLong)
+            Rectangle()
+                .fill(Color.white)
+                .frame(width: horizontal ? 26 : 6, height: horizontal ? 6 : 26)
+                .overlay(Rectangle().stroke(Color.black.opacity(0.5), lineWidth: 1))
+        }
+        .position(x: x, y: y)
+        .onHover { inside in
+            (inside ? (horizontal ? NSCursor.resizeUpDown : NSCursor.resizeLeftRight) : NSCursor.arrow).set()
+        }
+        .gesture(edgeGesture(side))
+    }
+
+    private func edgeGesture(_ side: Int) -> some Gesture {
+        DragGesture(coordinateSpace: .named("viewer"))
+            .onChanged { value in
+                let start = dragStart ?? crop
+                if dragStart == nil { dragStart = start }
+                let minSize = 0.03
+                var x = start.x, y = start.y, w = start.width, h = start.height
+                let dx = Double(value.translation.width / imageRect.width)
+                let dy = Double(value.translation.height / imageRect.height)
+                switch side {
+                case 0: // top: bottom stays
+                    let bottom = start.y + start.height
+                    y = min(max(0, start.y + dy), bottom - minSize); h = bottom - y
+                case 1:
+                    h = min(max(minSize, start.height + dy), 1 - start.y)
+                case 2: // left: right stays
+                    let right = start.x + start.width
+                    x = min(max(0, start.x + dx), right - minSize); w = right - x
+                default:
+                    w = min(max(minSize, start.width + dx), 1 - start.x)
+                }
+                if let pr = model.cropAspect.ratio(imageSize: imagePixelSize) {
+                    // Keep the ratio: the other side grows or shrinks around its middle.
+                    let rn = Double(CropMath.normalizedRatio(pr, imageSize: imagePixelSize))
+                    if side < 2 {
+                        let cx = start.x + start.width / 2
+                        let maxW = 2 * min(cx, 1 - cx)
+                        w = h * rn
+                        if w > maxW { w = maxW; h = w / rn; if side == 0 { y = start.y + start.height - h } }
+                        x = cx - w / 2
+                    } else {
+                        let cy = start.y + start.height / 2
+                        let maxH = 2 * min(cy, 1 - cy)
+                        h = w / rn
+                        if h > maxH { h = maxH; w = h * rn; if side == 2 { x = start.x + start.width - w } }
+                        y = cy - h / 2
+                    }
+                }
+                model.settings.crop = NormalizedRect(x: x, y: y, width: w, height: h)
+            }
+            .onEnded { _ in dragStart = nil }
     }
 
     private var moveGesture: some Gesture {

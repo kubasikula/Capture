@@ -171,6 +171,43 @@ enum Bench {
                     print(String(format: "  layer %@: green %.4f -> %.4f (x%.2f)", name, x.g, y.g, y.g / max(0.0001, x.g)))
                 }
             }
+            // Healing / cloning: a dark blemish painted into the photo, then healed and cloned away.
+            do {
+                let e0 = b.proxy.extent
+                let long = max(e0.width, e0.height)
+                let rPx = 0.012 * long
+                let center = CGPoint(x: e0.midX, y: e0.midY)
+                let dot = CIFilter(name: "CIRadialGradient", parameters: [
+                    "inputCenter": CIVector(cgPoint: center), "inputRadius0": rPx * 0.6, "inputRadius1": rPx,
+                    "inputColor0": CIColor(red: 0, green: 0, blue: 0, alpha: 1), "inputColor1": CIColor(red: 0, green: 0, blue: 0, alpha: 0),
+                ])!.outputImage!.cropped(to: e0)
+                let spotted = dot.composited(over: b.proxy)
+                func lum(_ img: CIImage, _ x: Double, _ y: Double) -> Double {
+                    guard let c = Renderer.shared.sample(img, at: CGPoint(x: x, y: y), radius: 1) else { return -1 }
+                    return 0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b
+                }
+                let ringAvg = [(0.5 + 0.03, 0.5), (0.5 - 0.03, 0.5), (0.5, 0.5 + 0.04), (0.5, 0.5 - 0.04)]
+                    .map { lum(b.proxy, $0.0, $0.1) }.reduce(0, +) / 4
+                let ringSrc = [(0.58 + 0.03, 0.5), (0.58 - 0.03, 0.5), (0.58, 0.5 + 0.04), (0.58, 0.5 - 0.04)]
+                    .map { lum(b.proxy, $0.0, $0.1) }.reduce(0, +) / 4
+                print(String(format: "  healing should give about source + (surroundings - source surroundings) = %.3f + (%.3f - %.3f) = %.3f",
+                             lum(b.proxy, 0.58, 0.5), ringAvg, ringSrc, lum(b.proxy, 0.58, 0.5) + ringAvg - ringSrc))
+                for kind in [LayerKind.heal, LayerKind.clone] {
+                    var l = Layer(name: "retouch")
+                    l.kind = kind
+                    l.strokes = [MaskStroke(points: [0.5, 0.5], radius: 0.02, hardness: 60, flow: 100, erase: false)]
+                    l.sourceDX = 0.08; l.sourceDY = 0
+                    var rs = EditSettings(); rs.layers = [l]
+                    let tr = Date()
+                    let plain = Pipeline.apply(EditSettings(), to: spotted, context: b.context)
+                    let fixed = Pipeline.apply(rs, to: spotted, context: b.context)
+                    _ = Renderer.shared.renderForDisplay(fixed)
+                    print(String(format: "%8.0f ms  %@: center luma %.3f -> %.3f (surroundings %.3f, source %.3f); far away %.4f -> %.4f",
+                                 Date().timeIntervalSince(tr) * 1000, kind.rawValue,
+                                 lum(plain, 0.5, 0.5), lum(fixed, 0.5, 0.5), ringAvg, lum(plain, 0.58, 0.5),
+                                 lum(plain, 0.2, 0.2), lum(fixed, 0.2, 0.2)))
+                }
+            }
             if let cg = cg {
                 _ = Renderer.shared.histogram(of: cg)
                 lap("histogram")
@@ -179,6 +216,32 @@ enum Bench {
             }
         } catch {
             lap("ImageLoader failed: \(error.localizedDescription)")
+        }
+        // Custom styles: Capture One .costyle import and applying a style.
+        do {
+            let xml = """
+            <?xml version="1.0"?>
+            <SL Engine="900">
+                <E K="BwEnabled" V="1" /><E K="BwBlue" V="30" /><E K="Contrast" V="12" />
+                <E K="ClarityMethod" V="2" /><E K="Clarity" V="-20" /><E K="FilmGrainAmount" V="45" />
+                <E K="GradationCurve" V="0,0.039;0.5,0.55;1,1" /><E K="HighlightRecovery" V="10" />
+                <E K="Shadow" V="0;0;0;0.05" /><E K="TargetHighlight" V="1;1;1;0.95" /><E K="Name" V="Test HP5" />
+            </SL>
+            """
+            let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("bench.costyle")
+            try? xml.write(to: tmp, atomically: true, encoding: .utf8)
+            if let (name, s) = StyleStore.parseCOStyle(tmp) {
+                let ch = StyleStore.changes(s)
+                print("  costyle \"\(name)\": keys \(ch.keys.sorted().joined(separator: ", "))")
+                var photo = EditSettings(); photo.exposure = 0.7; photo.crop = NormalizedRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+                let st = UserStyle(name: name, url: tmp, values: ch)
+                if let out = StyleStore.applying(st, to: photo) {
+                    print(String(format: "  applied: bw %@, contrast %.0f, clarity %.0f (%@), highlights %.0f, grain %.0f, curve points %d, levels in-black %.2f out-white %.2f, exposure kept %.1f, crop kept %@",
+                                 out.blackWhite.enabled ? "on" : "off", out.contrast, out.clarity, out.clarityMethod.rawValue,
+                                 out.highlights, out.grainImpact, out.curves.rgb.count, out.levels.rgb.inBlack, out.levels.rgb.outWhite,
+                                 out.exposure, out.crop == photo.crop ? "yes" : "NO"))
+                } else { print("  applying the style FAILED") }
+            } else { print("  costyle parse FAILED") }
         }
         // Previews saved by older versions (NSData lzfse) must decode with the new decoder.
         var sample = Data(count: 26_000_000)

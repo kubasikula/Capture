@@ -89,6 +89,10 @@ struct LayerAdjust: Codable, Equatable {
     }
 }
 
+/// What a layer does where its mask is painted: adjustments, healing (copies texture from a nearby
+/// spot and matches its color and brightness to the surroundings) or cloning (copies exactly).
+enum LayerKind: String, Codable { case adjust, heal, clone }
+
 struct Layer: Codable, Equatable, Identifiable {
     var id = UUID()
     var name = "Layer"
@@ -105,6 +109,13 @@ struct Layer: Codable, Equatable, Identifiable {
     /// Automatic mask (subject, background, people) as a gray PNG of the rotated, uncropped photo.
     var aiMask: Data?
     var aiInvert = false
+    var kind: LayerKind = .adjust
+    /// Healing / cloning: where the pixels come from, as an offset from the painted spot
+    /// (normalized to the rotated, uncropped photo; nil = not chosen yet).
+    var sourceDX: Double?
+    var sourceDY: Double?
+
+    var isRetouch: Bool { kind != .adjust }
 
     var hasMask: Bool { filled || !strokes.isEmpty || !gradients.isEmpty || aiMask != nil }
 
@@ -112,6 +123,7 @@ struct Layer: Codable, Equatable, Identifiable {
 
     enum CodingKeys: String, CodingKey {
         case id, name, enabled, opacity, settings, adjust, filled, invert, strokes, gradients, luma, aiMask, aiInvert
+        case kind, sourceDX, sourceDY
     }
 
     func encode(to encoder: Encoder) throws {
@@ -121,10 +133,14 @@ struct Layer: Codable, Equatable, Identifiable {
         try c.encode(filled, forKey: .filled); try c.encode(invert, forKey: .invert)
         try c.encode(strokes, forKey: .strokes); try c.encode(gradients, forKey: .gradients); try c.encode(luma, forKey: .luma)
         try c.encodeIfPresent(aiMask, forKey: .aiMask); try c.encode(aiInvert, forKey: .aiInvert)
+        try c.encode(kind, forKey: .kind)
+        try c.encodeIfPresent(sourceDX, forKey: .sourceDX); try c.encodeIfPresent(sourceDY, forKey: .sourceDY)
     }
 
     static let neutral = EditSettings()
     var hasAdjustments: Bool { settings != Layer.neutral }
+    /// Does something where the mask is painted.
+    var hasEffect: Bool { isRetouch ? sourceDX != nil : hasAdjustments }
 
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -145,6 +161,9 @@ struct Layer: Codable, Equatable, Identifiable {
         luma = (try? c.decode(LumaRange.self, forKey: .luma)) ?? LumaRange()
         aiMask = try? c.decode(Data.self, forKey: .aiMask)
         aiInvert = (try? c.decode(Bool.self, forKey: .aiInvert)) ?? false
+        kind = (try? c.decode(LayerKind.self, forKey: .kind)) ?? .adjust
+        sourceDX = try? c.decode(Double.self, forKey: .sourceDX)
+        sourceDY = try? c.decode(Double.self, forKey: .sourceDY)
     }
 }
 
@@ -180,7 +199,7 @@ enum Layers {
     """)
 
     static func isNeeded(_ s: EditSettings) -> Bool {
-        s.layers.contains { $0.enabled && $0.hasMask && $0.hasAdjustments && $0.opacity > 0 }
+        s.layers.contains { $0.enabled && $0.hasMask && $0.hasEffect && $0.opacity > 0 }
     }
 
     /// Full size of the uncropped photo the masks are drawn on, and where the crop sits in it.
@@ -199,9 +218,9 @@ enum Layers {
         guard isNeeded(s) else { return input }
         var img = input
         let e = input.extent
-        for layer in s.layers where layer.enabled && layer.hasMask && layer.hasAdjustments && layer.opacity > 0 {
+        for layer in s.layers where layer.enabled && layer.hasMask && layer.hasEffect && layer.opacity > 0 {
             guard let mask = mask(layer, s, base: img) else { continue }
-            let adjusted = adjust(layer.settings, background: s, img, ctx, pxScale: pxScale)
+            let adjusted = layer.isRetouch ? retouch(layer, s, img, mask: mask) : adjust(layer.settings, background: s, img, ctx, pxScale: pxScale)
             img = adjusted.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: img,
                 kCIInputMaskImageKey: mask,
@@ -462,6 +481,89 @@ enum Layers {
             .cropped(to: CGRect(origin: .zero, size: size))
         cache.setObject(img, forKey: key)
         return img
+    }
+
+    /// rgb = image × weight, a = weight, where weight = 1 − mask (outside the painted spot).
+    private static let weightKernel = CIColorKernel(source: """
+    kernel vec4 capHealWeight(__sample s, __sample m) {
+        // Anything the brush touches at all counts as the spot; only what is outside it gives color.
+        float w = 1.0 - smoothstep(0.0, 0.04, m.r);
+        return vec4(s.rgb * w, w);
+    }
+    """)
+
+    /// Weighted blur divided by the blurred weight; where nothing outside is near, the plain blur.
+    private static let normalizeKernel = CIColorKernel(source: """
+    kernel vec4 capHealNormalize(__sample b, __sample plain) {
+        vec3 c = b.a > 0.0005 ? b.rgb / b.a : plain.rgb;
+        return vec4(c, 1.0);
+    }
+    """)
+
+    private static let healKernel = CIColorKernel(source: """
+    kernel vec4 capHeal(__sample src, __sample blurDst, __sample blurSrc) {
+        // Texture from the source, color and brightness from the target's surroundings.
+        return vec4(max(src.rgb + blurDst.rgb - blurSrc.rgb, vec3(0.0)), src.a);
+    }
+    """)
+
+    /// Healing / cloning: the image moved so the source lands on the painted spot
+    /// (the mask limits it later). Healing also takes the surroundings' color and brightness.
+    static func retouch(_ layer: Layer, _ s: EditSettings, _ img: CIImage, mask: CIImage) -> CIImage {
+        guard let dx = layer.sourceDX, let dy = layer.sourceDY else { return img }
+        let e = img.extent
+        let (size, _) = frame(s, img)
+        // Normalized offsets are top-left based; Core Image's y goes up.
+        let shift = CGAffineTransform(translationX: -CGFloat(dx) * size.width, y: CGFloat(dy) * size.height)
+        let longPx = max(size.width, size.height)
+        let r = layer.strokes.map(\.radius).max() ?? 0.02
+        // Work only around what is painted (the mask is empty elsewhere, and the blend keeps the photo there).
+        var work = e
+        if layer.aiMask == nil && !layer.filled && layer.gradients.isEmpty && !layer.invert,
+           let box = paintedBounds(layer) {
+            let (_, offset) = frame(s, img)
+            let pad = CGFloat(r) * longPx * 4
+            let rect = CGRect(x: e.minX - offset.x + box.minX * size.width - pad,
+                              y: e.minY - offset.y + (1 - box.maxY) * size.height - pad,
+                              width: box.width * size.width + 2 * pad, height: box.height * size.height + 2 * pad)
+            work = rect.intersection(e).integral
+            if work.isEmpty { return img }
+        }
+        let src = img.clampedToExtent().transformed(by: shift).cropped(to: work)
+        guard layer.kind == .heal, let k = healKernel else { return src }
+        // Blur about as wide as the brush, so only fine texture comes from the source.
+        let radius = max(2, CGFloat(r) * longPx)
+        func blur(_ i: CIImage) -> CIImage {
+            i.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: work)
+        }
+        // The surroundings' color, leaving out the painted spot itself (the blemish):
+        // blur(image × outside) / blur(outside).
+        guard let wk = weightKernel, let nk = normalizeKernel,
+              let weighted = wk.apply(extent: e, arguments: [img, mask]) else { return src }
+        let b = blur(weighted)
+        let plain = blur(img)
+        let blurDst = nk.apply(extent: work, arguments: [b, plain]) ?? plain
+        // The source's own blur, taken around the source spot.
+        let srcWork = work.offsetBy(dx: CGFloat(dx) * size.width, dy: -CGFloat(dy) * size.height).intersection(e)
+        let blurAtSource = srcWork.isEmpty ? plain : img.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: srcWork)
+        let blurSrc = blurAtSource.clampedToExtent().transformed(by: shift).cropped(to: work)
+        return k.apply(extent: work, arguments: [src, blurDst, blurSrc]) ?? src
+    }
+
+    /// Bounds of the painted strokes (normalized, top-left origin), brush size included.
+    static func paintedBounds(_ layer: Layer) -> CGRect? {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
+        for st in layer.strokes where !st.erase {
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i] - st.radius); maxX = max(maxX, st.points[i] + st.radius)
+                minY = min(minY, st.points[i + 1] - st.radius); maxY = max(maxY, st.points[i + 1] + st.radius)
+                i += 2
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     /// The layer's own adjustments, applied to the whole image (the mask limits them later).

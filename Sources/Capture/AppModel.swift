@@ -392,6 +392,12 @@ final class AppModel: ObservableObject {
             guard selected != nil else { return false }
             pickMode = .none
             cropMode.toggle()
+        case "q":
+            guard selected != nil else { return false }
+            addRetouchLayer(.heal)
+        case "s":
+            guard selected != nil else { return false }
+            addRetouchLayer(.clone)
         default:
             let n = Self.digitKeyCodes[event.keyCode] ?? Int(chars)
             guard let n = n, (0...5).contains(n), selected != nil else { return false }
@@ -871,6 +877,12 @@ final class AppModel: ObservableObject {
 
     func copySettings() { clipboard = settings }
 
+    /// Lays a custom style over this photo's adjustments (one undo step).
+    func applyStyle(_ style: UserStyle) {
+        guard hasImage, let s = StyleStore.applying(style, to: settings) else { return }
+        settings = s
+    }
+
     /// Pastes tone and color, keeping this photo's own crop and rotation.
     func pasteSettings() {
         guard var s = clipboard else { return }
@@ -1130,6 +1142,125 @@ final class AppModel: ObservableObject {
         selectedLayerID = layer.id
     }
 
+    /// Healing (Q) or cloning (S): a new layer of that kind with the brush ready.
+    func addRetouchLayer(_ kind: LayerKind) {
+        let n = settings.layers.filter { $0.kind == kind }.count + 1
+        var layer = Layer(name: (kind == .heal ? "Healing " : "Cloning ") + "\(n)")
+        layer.kind = kind
+        settings.layers.append(layer)
+        selectedLayerID = layer.id
+        pendingSource = nil
+        pickMode = .maskBrush
+        tool = .hand
+    }
+
+    /// Source picked with ⌥-click before anything is painted (normalized, uncropped).
+    @Published var pendingSource: CGPoint?
+
+    /// Bounds of everything painted on a layer (stroke centers, normalized, uncropped).
+    func paintedBox(_ l: Layer) -> CGRect? {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
+        for st in l.strokes where !st.erase {
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i]); maxX = max(maxX, st.points[i])
+                minY = min(minY, st.points[i + 1]); maxY = max(maxY, st.points[i + 1])
+                i += 2
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
+    /// Middle of everything painted on a layer (normalized, uncropped), nil when nothing is.
+    func paintedCenter(_ l: Layer) -> CGPoint? {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
+        for st in l.strokes where !st.erase {
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i]); maxX = max(maxX, st.points[i])
+                minY = min(minY, st.points[i + 1]); maxY = max(maxY, st.points[i + 1])
+                i += 2
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGPoint(x: (minX + maxX) / 2, y: (minY + maxY) / 2)
+    }
+
+    /// ⌥-click with a healing / cloning layer: where the pixels should come from.
+    func setRetouchSource(_ p: CGPoint) {
+        guard let l = selectedLayer, l.isRetouch else { return }
+        if let c = paintedCenter(l) {
+            editLayer { $0.sourceDX = Double(p.x - c.x); $0.sourceDY = Double(p.y - c.y) }
+        } else {
+            pendingSource = p
+        }
+    }
+
+    /// Healing without a chosen source: tries spots around the painted area and takes the one whose
+    /// surroundings match best (compared on the displayed photo).
+    func autoSource(for l: Layer) -> (Double, Double) {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0, r = 0.02
+        for st in l.strokes where !st.erase {
+            r = max(r, st.radius)
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i]); maxX = max(maxX, st.points[i])
+                minY = min(minY, st.points[i + 1]); maxY = max(maxY, st.points[i + 1])
+                i += 2
+            }
+        }
+        let size = uncroppedSize
+        // Radius is a fraction of the long side; in normalized x / y units:
+        let long = Double(max(size.width, size.height))
+        let rx = r * long / Double(size.width), ry = r * long / Double(size.height)
+        minX -= rx; maxX += rx; minY -= ry; maxY += ry
+        let bw = maxX - minX, bh = maxY - minY
+        let fallback = (bw * 1.3, 0.0)
+        guard let px = afterPixels, px.width > 2, px.height > 2 else { return fallback }
+        let c = settings.crop
+        func luma(_ x: Double, _ y: Double) -> Double? {
+            // Uncropped -> displayed (cropped) photo.
+            let u = (x - c.x) / c.width, v = (y - c.y) / c.height
+            guard u >= 0, v >= 0, u < 1, v < 1 else { return nil }
+            let ix = Int(u * Double(px.width)), iy = Int(v * Double(px.height))
+            let o = iy * px.bytesPerRow + ix * 4
+            guard o + 2 < px.data.count else { return nil }
+            return 0.3 * Double(px.data[o]) + 0.59 * Double(px.data[o + 1]) + 0.11 * Double(px.data[o + 2])
+        }
+        // Ring around the painted area: compared between target and candidate source.
+        var ring: [(Double, Double)] = []
+        let steps = 14
+        for j in 0...steps {
+            for i in 0...steps {
+                let fx = Double(i) / Double(steps) * 1.8 - 0.4, fy = Double(j) / Double(steps) * 1.8 - 0.4
+                if fx > 0.05 && fx < 0.95 && fy > 0.05 && fy < 0.95 { continue }
+                ring.append((minX + fx * bw, minY + fy * bh))
+            }
+        }
+        var best = fallback, bestScore = Double.greatestFiniteMagnitude
+        for dist in [1.25, 1.9, 2.8] {
+            for k in 0..<12 {
+                let a = Double(k) / 12 * 2 * Double.pi
+                // Same distance in pixels in every direction.
+                let spanPx = max(bw * Double(size.width), bh * Double(size.height))
+                let dx = cos(a) * dist * spanPx / Double(size.width)
+                let dy = sin(a) * dist * spanPx / Double(size.height)
+                // Whole source area must be on the photo.
+                guard minX + dx >= c.x, maxX + dx <= c.x + c.width, minY + dy >= c.y, maxY + dy <= c.y + c.height else { continue }
+                var sum = 0.0, n = 0
+                for (x, y) in ring {
+                    guard let t0 = luma(x, y), let s0 = luma(x + dx, y + dy) else { continue }
+                    sum += abs(t0 - s0); n += 1
+                }
+                guard n > ring.count / 2 else { continue }
+                let score = sum / Double(n) * (1 + 0.08 * dist)   // prefer nearby spots a little
+                if score < bestScore { bestScore = score; best = (dx, dy) }
+            }
+        }
+        return best
+    }
+
     func deleteSelectedLayer() {
         guard let id = selectedLayerID else { return }
         settings.layers.removeAll { $0.id == id }
@@ -1165,7 +1296,34 @@ final class AppModel: ObservableObject {
             if (dx * dx + dy * dy).squareRoot() < st.radius * 0.1 { continue }
             st.points += [Double(q.x), Double(q.y)]
         }
-        editLayer { l in l.strokes.append(st) }
+        // Healing: a new spot away from what this layer already heals gets its own layer,
+        // so each spot can take its pixels from its own place.
+        if let l = selectedLayer, l.kind == .heal, !erase, l.sourceDX != nil, pendingSource == nil,
+           let box = paintedBox(l) {
+            let size = uncroppedSize
+            let long = Double(max(size.width, size.height))
+            let gapX = 3 * st.radius * long / Double(size.width), gapY = 3 * st.radius * long / Double(size.height)
+            let far = st.points.enumerated().allSatisfy { i, v in
+                i % 2 == 0 ? (v < box.minX - gapX || v > box.maxX + gapX) : true
+            } || stride(from: 1, to: st.points.count, by: 2).allSatisfy { i in
+                st.points[i] < box.minY - gapY || st.points[i] > box.maxY + gapY
+            }
+            if far { addRetouchLayer(.heal) }
+        }
+        editLayer { l in
+            l.strokes.append(st)
+            // Healing / cloning: the first stroke fixes where the pixels come from.
+            if l.isRetouch && l.sourceDX == nil && !erase {
+                if let src = pendingSource {
+                    l.sourceDX = Double(src.x) - st.points[0]
+                    l.sourceDY = Double(src.y) - st.points[1]
+                } else {
+                    let a = autoSource(for: l)
+                    l.sourceDX = a.0; l.sourceDY = a.1
+                }
+            }
+        }
+        pendingSource = nil
     }
 
     func continueStroke(to points: [CGPoint]) {
