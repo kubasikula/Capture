@@ -188,6 +188,10 @@ enum Bench {
                 }
                 let ringAvg = [(0.5 + 0.03, 0.5), (0.5 - 0.03, 0.5), (0.5, 0.5 + 0.04), (0.5, 0.5 - 0.04)]
                     .map { lum(b.proxy, $0.0, $0.1) }.reduce(0, +) / 4
+                let ringSrc = [(0.58 + 0.03, 0.5), (0.58 - 0.03, 0.5), (0.58, 0.5 + 0.04), (0.58, 0.5 - 0.04)]
+                    .map { lum(b.proxy, $0.0, $0.1) }.reduce(0, +) / 4
+                print(String(format: "  healing should give about source + (surroundings - source surroundings) = %.3f + (%.3f - %.3f) = %.3f",
+                             lum(b.proxy, 0.58, 0.5), ringAvg, ringSrc, lum(b.proxy, 0.58, 0.5) + ringAvg - ringSrc))
                 for kind in [LayerKind.heal, LayerKind.clone] {
                     var l = Layer(name: "retouch")
                     l.kind = kind
