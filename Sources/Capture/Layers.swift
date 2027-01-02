@@ -486,7 +486,8 @@ enum Layers {
     /// rgb = image × weight, a = weight, where weight = 1 − mask (outside the painted spot).
     private static let weightKernel = CIColorKernel(source: """
     kernel vec4 capHealWeight(__sample s, __sample m) {
-        float w = 1.0 - clamp(m.r, 0.0, 1.0);
+        // Anything the brush touches at all counts as the spot; only what is outside it gives color.
+        float w = 1.0 - smoothstep(0.0, 0.04, m.r);
         return vec4(s.rgb * w, w);
     }
     """)
@@ -494,7 +495,7 @@ enum Layers {
     /// Weighted blur divided by the blurred weight; where nothing outside is near, the plain blur.
     private static let normalizeKernel = CIColorKernel(source: """
     kernel vec4 capHealNormalize(__sample b, __sample plain) {
-        vec3 c = b.a > 0.02 ? b.rgb / b.a : plain.rgb;
+        vec3 c = b.a > 0.0005 ? b.rgb / b.a : plain.rgb;
         return vec4(c, 1.0);
     }
     """)
@@ -514,23 +515,55 @@ enum Layers {
         let (size, _) = frame(s, img)
         // Normalized offsets are top-left based; Core Image's y goes up.
         let shift = CGAffineTransform(translationX: -CGFloat(dx) * size.width, y: CGFloat(dy) * size.height)
-        let src = img.clampedToExtent().transformed(by: shift).cropped(to: e)
-        guard layer.kind == .heal, let k = healKernel else { return src }
-        // Blur about as wide as the brush, so only fine texture comes from the source.
         let longPx = max(size.width, size.height)
         let r = layer.strokes.map(\.radius).max() ?? 0.02
-        let radius = max(2, CGFloat(r) * longPx * 0.6)
+        // Work only around what is painted (the mask is empty elsewhere, and the blend keeps the photo there).
+        var work = e
+        if layer.aiMask == nil && !layer.filled && layer.gradients.isEmpty && !layer.invert,
+           let box = paintedBounds(layer) {
+            let (_, offset) = frame(s, img)
+            let pad = CGFloat(r) * longPx * 4
+            let rect = CGRect(x: e.minX - offset.x + box.minX * size.width - pad,
+                              y: e.minY - offset.y + (1 - box.maxY) * size.height - pad,
+                              width: box.width * size.width + 2 * pad, height: box.height * size.height + 2 * pad)
+            work = rect.intersection(e).integral
+            if work.isEmpty { return img }
+        }
+        let src = img.clampedToExtent().transformed(by: shift).cropped(to: work)
+        guard layer.kind == .heal, let k = healKernel else { return src }
+        // Blur about as wide as the brush, so only fine texture comes from the source.
+        let radius = max(2, CGFloat(r) * longPx)
         func blur(_ i: CIImage) -> CIImage {
-            i.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: e)
+            i.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: work)
         }
         // The surroundings' color, leaving out the painted spot itself (the blemish):
         // blur(image × outside) / blur(outside).
         guard let wk = weightKernel, let nk = normalizeKernel,
               let weighted = wk.apply(extent: e, arguments: [img, mask]) else { return src }
         let b = blur(weighted)
-        let blurDst = nk.apply(extent: e, arguments: [b, blur(img)]) ?? blur(img)
-        let blurSrc = blur(img).clampedToExtent().transformed(by: shift).cropped(to: e)
-        return k.apply(extent: e, arguments: [src, blurDst, blurSrc]) ?? src
+        let plain = blur(img)
+        let blurDst = nk.apply(extent: work, arguments: [b, plain]) ?? plain
+        // The source's own blur, taken around the source spot.
+        let srcWork = work.offsetBy(dx: CGFloat(dx) * size.width, dy: -CGFloat(dy) * size.height).intersection(e)
+        let blurAtSource = srcWork.isEmpty ? plain : img.clampedToExtent()
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: radius]).cropped(to: srcWork)
+        let blurSrc = blurAtSource.clampedToExtent().transformed(by: shift).cropped(to: work)
+        return k.apply(extent: work, arguments: [src, blurDst, blurSrc]) ?? src
+    }
+
+    /// Bounds of the painted strokes (normalized, top-left origin), brush size included.
+    static func paintedBounds(_ layer: Layer) -> CGRect? {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
+        for st in layer.strokes where !st.erase {
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i] - st.radius); maxX = max(maxX, st.points[i] + st.radius)
+                minY = min(minY, st.points[i + 1] - st.radius); maxY = max(maxY, st.points[i + 1] + st.radius)
+                i += 2
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
     }
 
     /// The layer's own adjustments, applied to the whole image (the mask limits them later).

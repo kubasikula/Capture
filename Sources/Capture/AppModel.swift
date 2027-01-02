@@ -1157,6 +1157,21 @@ final class AppModel: ObservableObject {
     /// Source picked with ⌥-click before anything is painted (normalized, uncropped).
     @Published var pendingSource: CGPoint?
 
+    /// Bounds of everything painted on a layer (stroke centers, normalized, uncropped).
+    func paintedBox(_ l: Layer) -> CGRect? {
+        var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
+        for st in l.strokes where !st.erase {
+            var i = 0
+            while i + 1 < st.points.count {
+                minX = min(minX, st.points[i]); maxX = max(maxX, st.points[i])
+                minY = min(minY, st.points[i + 1]); maxY = max(maxY, st.points[i + 1])
+                i += 2
+            }
+        }
+        guard maxX >= minX else { return nil }
+        return CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+    }
+
     /// Middle of everything painted on a layer (normalized, uncropped), nil when nothing is.
     func paintedCenter(_ l: Layer) -> CGPoint? {
         var minX = 1.0, minY = 1.0, maxX = 0.0, maxY = 0.0
@@ -1280,6 +1295,20 @@ final class AppModel: ObservableObject {
             let dx = Double(q.x) - st.points[n - 2], dy = Double(q.y) - st.points[n - 1]
             if (dx * dx + dy * dy).squareRoot() < st.radius * 0.1 { continue }
             st.points += [Double(q.x), Double(q.y)]
+        }
+        // Healing: a new spot away from what this layer already heals gets its own layer,
+        // so each spot can take its pixels from its own place.
+        if let l = selectedLayer, l.kind == .heal, !erase, l.sourceDX != nil, pendingSource == nil,
+           let box = paintedBox(l) {
+            let size = uncroppedSize
+            let long = Double(max(size.width, size.height))
+            let gapX = 3 * st.radius * long / Double(size.width), gapY = 3 * st.radius * long / Double(size.height)
+            let far = st.points.enumerated().allSatisfy { i, v in
+                i % 2 == 0 ? (v < box.minX - gapX || v > box.maxX + gapX) : true
+            } || stride(from: 1, to: st.points.count, by: 2).allSatisfy { i in
+                st.points[i] < box.minY - gapY || st.points[i] > box.maxY + gapY
+            }
+            if far { addRetouchLayer(.heal) }
         }
         editLayer { l in
             l.strokes.append(st)
