@@ -57,6 +57,18 @@ struct LayersSection: View {
                 toolButton(.maskErase, "eraser", "Erase Mask (E)")
                 toolButton(.maskLinear, "rectangle.lefthalf.inset.filled", "Linear Gradient Mask (L)")
                 toolButton(.maskRadial, "circle.circle", "Radial Gradient Mask (T)")
+                Button { model.addRetouchLayer(.heal) } label: {
+                    Image(systemName: "bandage").frame(width: 22, height: 20)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(layer?.kind == .heal ? .accentColor : .primary)
+                .help("Draw Healing Mask (Q): paint over something to remove it")
+                Button { model.addRetouchLayer(.clone) } label: {
+                    Image(systemName: "doc.on.doc").frame(width: 22, height: 20)
+                }
+                .buttonStyle(.plain)
+                .foregroundColor(layer?.kind == .clone ? .accentColor : .primary)
+                .help("Draw Cloning Mask (S): ⌥-click the source, then paint")
                 Button { model.showMask.toggle() } label: {
                     Image(systemName: "eye.circle").frame(width: 22, height: 20)
                 }
@@ -139,9 +151,27 @@ struct LayersSection: View {
                     Text("Luma Range").font(.system(size: 12))
                 }
 
-                Text("While this layer is selected, every tool in the Color, Exposure and Details tabs changes this layer only.")
-                    .font(.caption2).foregroundColor(.secondary)
-                if !l.hasMask {
+                if l.isRetouch {
+                    Text(l.kind == .heal
+                         ? "Paint over what should go away. The texture comes from a nearby spot (chosen automatically) and takes on the color and brightness around it. ⌥-click to pick the source yourself."
+                         : "⌥-click the spot to copy from, then paint where it should go. ⌥-click again to move the source.")
+                        .font(.caption2).foregroundColor(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    if l.sourceDX != nil {
+                        Button("Choose Source Automatically") {
+                            model.editLayer { $0.sourceDX = nil; $0.sourceDY = nil }
+                            if let cur = model.selectedLayer {
+                                let a = model.autoSource(for: cur)
+                                model.editLayer { $0.sourceDX = a.0; $0.sourceDY = a.1 }
+                            }
+                        }
+                        .controlSize(.small)
+                    }
+                } else {
+                    Text("While this layer is selected, every tool in the Color, Exposure and Details tabs changes this layer only.")
+                        .font(.caption2).foregroundColor(.secondary)
+                }
+                if !l.hasMask && !l.isRetouch {
                     Text("Paint with B or draw a gradient with L / T to choose where this layer applies.")
                         .font(.caption2).foregroundColor(.secondary)
                 }
@@ -224,6 +254,32 @@ struct MaskOverlay: View {
     @State private var live: [CGPoint] = []
     @State private var pending: [CGPoint] = []
     @State private var liveGradient: (CGPoint, CGPoint)?
+    @State private var pickingSource = false
+
+    private var isRetouchLayer: Bool { model.selectedLayer?.isRetouch == true }
+
+    /// Where a healing / cloning layer takes its pixels from: a dashed circle and a line to the painted spot.
+    @ViewBuilder private func sourceMarker(_ l: Layer) -> some View {
+        let r = max(6, viewRadius(l.strokes.last?.radius ?? model.brushRadius))
+        if let c = model.paintedCenter(l), let dx = l.sourceDX, let dy = l.sourceDY {
+            let a = viewPoint(Double(c.x), Double(c.y))
+            let b = viewPoint(Double(c.x) + dx, Double(c.y) + dy)
+            Path { p in p.move(to: a); p.addLine(to: b) }
+                .stroke(Color.white.opacity(0.7), style: StrokeStyle(lineWidth: 1, dash: [4, 3]))
+                .allowsHitTesting(false)
+            Circle().stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                .background(Circle().stroke(Color.black.opacity(0.4), lineWidth: 3))
+                .frame(width: r * 2, height: r * 2).position(b).allowsHitTesting(false)
+            Text("Source").font(.system(size: 10)).padding(2)
+                .background(Color.black.opacity(0.5)).position(x: b.x, y: b.y - r - 9).allowsHitTesting(false)
+        } else if let s = model.pendingSource {
+            let b = viewPoint(Double(s.x), Double(s.y))
+            Circle().stroke(Color.white, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3]))
+                .frame(width: r * 2, height: r * 2).position(b).allowsHitTesting(false)
+            Text("Source").font(.system(size: 10)).padding(2)
+                .background(Color.black.opacity(0.5)).position(x: b.x, y: b.y - r - 9).allowsHitTesting(false)
+        }
+    }
 
     private var crop: NormalizedRect { model.cropMode ? .full : model.settings.crop }
 
@@ -270,6 +326,9 @@ struct MaskOverlay: View {
                 .opacity(0.15 + 0.35 * model.brushFlow / 100)
                 .allowsHitTesting(false)
             }
+            if let l = model.selectedLayer, l.isRetouch {
+                sourceMarker(l)
+            }
             if isBrush, let h = hover {
                 let r = viewRadius(model.brushRadius)
                 Circle()
@@ -291,6 +350,12 @@ struct MaskOverlay: View {
         .gesture(
             DragGesture(minimumDistance: 0)
                 .onChanged { v in
+                    // ⌥ with a healing / cloning layer: pick the source instead of painting.
+                    if !dragging, pickingSource || (isRetouchLayer && NSEvent.modifierFlags.contains(.option)) {
+                        pickingSource = true
+                        hover = v.location
+                        return
+                    }
                     // While dragging only the stroke or the gradient outline is drawn, which is
                     // instant; the photo is recalculated once, when the mouse is released.
                     if !dragging { model.maskDrawing = true }
@@ -307,6 +372,11 @@ struct MaskOverlay: View {
                     hover = v.location
                 }
                 .onEnded { v in
+                    if pickingSource {
+                        pickingSource = false
+                        model.setRetouchSource(uncropped(v.location))
+                        return
+                    }
                     if isBrush, let first = pending.first {
                         model.beginStroke(at: first, then: Array(pending.dropFirst()))
                     } else if !isBrush {
@@ -324,7 +394,12 @@ struct MaskOverlay: View {
 
     private var hint: String {
         switch model.pickMode {
-        case .maskBrush: return "Paint where the layer applies · M shows the mask · Esc to stop"
+        case .maskBrush:
+            switch model.selectedLayer?.kind {
+            case .heal?: return "Paint over what should go away · ⌥-click picks the source · Esc to stop"
+            case .clone?: return "⌥-click the spot to copy from, then paint · Esc to stop"
+            default: return "Paint where the layer applies · M shows the mask · Esc to stop"
+            }
         case .maskErase: return "Paint to erase the mask · Esc to stop"
         case .maskLinear: return "Drag from full effect to none · Esc to stop"
         case .maskRadial: return "Drag from the center outward (ellipse; ⇧ for a circle) · Esc to stop"
